@@ -6,7 +6,7 @@ import ProductCarousel from '../components/ProductCarousel';
 import { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { useToast } from '../context/ToastContext';
 
-const WHATSAPP_NUMBER = "59169236994";
+const WHATSAPP_NUMBER = "59164923445";
 const TABS = ['Todos', 'Varón', 'Mujer', 'Unisex', 'Todo tipo de piel', 'Piel Grasa', 'Piel Seca', 'Piel Mixta', 'Piel Sensible', 'Piel con manchas'];
 const MAPS_LINK = "https://maps.app.goo.gl/8PiqjrSL9DDWsgan8?g_st=ac";
 
@@ -675,7 +675,7 @@ const Catalog = () => {
                 </div>
                 <div>
                   <h4 className="font-bold text-gray-900 text-sm uppercase tracking-wider mb-1">Contacto</h4>
-                  <p className="text-gray-600 font-medium text-base">64923445</p>
+                  <p className="text-gray-600 font-medium text-base">+591 64923445</p>
                 </div>
               </div>
 
