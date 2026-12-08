@@ -91,15 +91,16 @@ const Inventory = () => {
 
   // Sort products alphabetically (since they come from Context which might not guarantee sorting)
   const sortedProducts = useMemo(() => {
-    return [...allProducts].sort((a, b) => a.name.localeCompare(b.name));
+    return [...(allProducts || [])].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   }, [allProducts]);
 
   const tabCounts = useMemo(() => {
+    const items = allProducts || [];
     let perfumes = 0;
     let decants = 0;
     let pendingMigration = 0;
 
-    for (const p of allProducts) {
+    for (const p of items) {
       if (p.categoryType === 'Perfumes') {
         perfumes++;
         const cfg = getDecantConfig(p);
@@ -109,12 +110,39 @@ const Inventory = () => {
     }
 
     return {
-      all: allProducts.length,
+      all: items.length,
       perfumes,
       decants,
       pendingMigration,
     };
   }, [allProducts]);
+
+  const safeToLower = (val: any) => (val ? String(val).toLowerCase() : '');
+  const searchLower = safeToLower(inputValue);
+
+  // Filter products synchronously based on active tab, search query, and sort order
+  const filteredProducts = useMemo(() => {
+    const base = sortedProducts.filter(p => {
+      if (activeTab === 'perfumes' && p.categoryType !== 'Perfumes') return false;
+      if (activeTab === 'decants') {
+        if (p.categoryType !== 'Perfumes' || !getDecantConfig(p).hasAny) return false;
+      }
+
+      if (!searchLower) return true;
+      return (
+        safeToLower(p.name).includes(searchLower) ||
+        safeToLower(p.barcode).includes(searchLower) ||
+        safeToLower(p.brand).includes(searchLower) ||
+        safeToLower((p as any).categoryType).includes(searchLower)
+      );
+    });
+
+    if (activeTab === 'decants') {
+      return [...base].sort((a, b) => comparePerfumesByDecants(a, b, decantsSortOrder));
+    }
+
+    return base;
+  }, [sortedProducts, activeTab, searchLower, decantsSortOrder]);
 
   const handleToggleDecantSize = async (product: InventoryItem, size: DecantSize) => {
     if (!isAdmin) return;
@@ -305,33 +333,6 @@ const Inventory = () => {
       </div>
     );
   }
-
-  const safeToLower = (val: any) => (val ? String(val).toLowerCase() : '');
-  const searchLower = safeToLower(inputValue);
-
-  // Filter products synchronously based on active tab, search query, and sort order
-  const filteredProducts = useMemo(() => {
-    const base = sortedProducts.filter(p => {
-      if (activeTab === 'perfumes' && p.categoryType !== 'Perfumes') return false;
-      if (activeTab === 'decants') {
-        if (p.categoryType !== 'Perfumes' || !getDecantConfig(p).hasAny) return false;
-      }
-
-      if (!searchLower) return true;
-      return (
-        safeToLower(p.name).includes(searchLower) ||
-        safeToLower(p.barcode).includes(searchLower) ||
-        safeToLower(p.brand).includes(searchLower) ||
-        safeToLower((p as any).categoryType).includes(searchLower)
-      );
-    });
-
-    if (activeTab === 'decants') {
-      return [...base].sort((a, b) => comparePerfumesByDecants(a, b, decantsSortOrder));
-    }
-
-    return base;
-  }, [sortedProducts, activeTab, searchLower, decantsSortOrder]);
 
   const renderDecantSizeControls = (product: InventoryItem, compact: boolean = false) => {
     if (product.categoryType !== 'Perfumes') return null;
