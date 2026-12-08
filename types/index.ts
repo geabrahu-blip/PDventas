@@ -32,14 +32,15 @@ export interface Product {
   // Decants
   hasDecants?: boolean;
   decant5mlEnabled?: boolean;
-  decant10mlEnabled?: boolean;
-  decant30mlEnabled?: boolean;
   decants5ml?: number;
   decant5mlPrice?: number;
+  decant10mlEnabled?: boolean;
   decants10ml?: number;
   decant10mlPrice?: number;
+  decant30mlEnabled?: boolean;
   decants30ml?: number;
   decant30mlPrice?: number;
+  /** @deprecated Legacy field kept only for passive compatibility with old Firestore records */
   openedBottleMl?: number;
 }
 
@@ -67,14 +68,15 @@ export interface InventoryItem {
   // Decants
   hasDecants?: boolean;
   decant5mlEnabled?: boolean;
-  decant10mlEnabled?: boolean;
-  decant30mlEnabled?: boolean;
   decants5ml?: number;
   decant5mlPrice?: number;
+  decant10mlEnabled?: boolean;
   decants10ml?: number;
   decant10mlPrice?: number;
+  decant30mlEnabled?: boolean;
   decants30ml?: number;
   decant30mlPrice?: number;
+  /** @deprecated Legacy field kept only for passive compatibility with old Firestore records */
   openedBottleMl?: number;
 }
 
@@ -95,6 +97,17 @@ export interface PublicCatalogItem {
   originalPrice?: number;
   // NO priceBs or wholesalePrice
 
+  // Decants (only enabled sizes are synced)
+  hasDecants?: boolean;
+  decant5mlEnabled?: boolean;
+  decants5ml?: number;
+  decant5mlPrice?: number;
+  decant10mlEnabled?: boolean;
+  decants10ml?: number;
+  decant10mlPrice?: number;
+  decant30mlEnabled?: boolean;
+  decants30ml?: number;
+  decant30mlPrice?: number;
 }
 
 export interface Purchase {

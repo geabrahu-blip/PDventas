@@ -1,7 +1,6 @@
 import ProductForm from "../components/ProductForm";
-import PrepareDecantsModal from '../components/inventory/PrepareDecantsModal';
 import BulkDecantsModal from '../components/inventory/BulkDecantsModal';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { TableVirtuoso, Virtuoso } from 'react-virtuoso';
 import { InventoryItem } from '../types';
 import {
@@ -10,18 +9,16 @@ import {
   syncAllToPublicCatalog,
   addProduct,
   adjustProductStock,
-  prepareDecants,
-  togglePerfumeDecantSize,
   migrateAllPerfumesDecants,
   bulkToggleActiveDecantsSize,
 } from '../services/db';
 import {
   DecantSize,
   getDecantConfig,
-  getDecantStockForSize,
-  getTotalDecantsStock,
+  isDecantSizeEnabled,
   comparePerfumesByDecants,
 } from '../utils/decants';
+import { calculateDecantPrices } from '../utils/pricing';
 import {
   Package,
   Search,
@@ -37,6 +34,7 @@ import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import Barcode from 'react-barcode';
 import { useAuth } from '../context/AuthContext';
@@ -44,6 +42,196 @@ import { useInventory } from '../context/InventoryContext';
 import { useToast } from '../context/ToastContext';
 import ConfirmModal from '../components/ConfirmModal';
 import { CatalogSettingsModal } from '../components/CatalogSettingsModal';
+interface InlineDecantsControlProps {
+  product: InventoryItem;
+  isAdmin: boolean;
+  onUpdate: (updated: InventoryItem) => Promise<void>;
+}
+
+const DECANT_SIZES: DecantSize[] = ['5ml', '10ml', '30ml'];
+
+const InlineDecantsControl = ({ product, isAdmin, onUpdate }: InlineDecantsControlProps) => {
+  const [isSaving, setIsSaving] = useState(false);
+  const [draft5, setDraft5] = useState<string>(String(product.decants5ml ?? 0));
+  const [draft10, setDraft10] = useState<string>(String(product.decants10ml ?? 0));
+  const [draft30, setDraft30] = useState<string>(String(product.decants30ml ?? 0));
+
+  useEffect(() => {
+    setDraft5(String(product.decants5ml ?? 0));
+    setDraft10(String(product.decants10ml ?? 0));
+    setDraft30(String(product.decants30ml ?? 0));
+  }, [product.decants5ml, product.decants10ml, product.decants30ml]);
+
+  if (product.categoryType !== 'Perfumes') return null;
+
+  const cfg = getDecantConfig(product);
+
+  const persistUpdate = async (patch: Partial<InventoryItem>) => {
+    setIsSaving(true);
+    try {
+      const { openedBottleMl: _legacyOpened, ...cleanProduct } = product;
+      await onUpdate({ ...cleanProduct, ...patch });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleEnableDecants = () => {
+    const defaults = calculateDecantPrices(product.sellingPrice || 0);
+    persistUpdate({
+      hasDecants: true,
+      decant5mlEnabled: true,
+      decant10mlEnabled: false,
+      decant30mlEnabled: false,
+      decants5ml: product.decants5ml ?? 0,
+      decant5mlPrice: product.decant5mlPrice || defaults['5ml'],
+      decant10mlPrice: product.decant10mlPrice || defaults['10ml'],
+      decant30mlPrice: product.decant30mlPrice || defaults['30ml'],
+    });
+  };
+
+  const handleDisableDecants = () => {
+    persistUpdate({
+      hasDecants: false,
+      decant5mlEnabled: false,
+      decant10mlEnabled: false,
+      decant30mlEnabled: false,
+    });
+  };
+
+  const handleToggleSize = (size: DecantSize) => {
+    const defaults = calculateDecantPrices(product.sellingPrice || 0);
+    const next5 = size === '5ml' ? !cfg.enabled5ml : cfg.enabled5ml;
+    const next10 = size === '10ml' ? !cfg.enabled10ml : cfg.enabled10ml;
+    const next30 = size === '30ml' ? !cfg.enabled30ml : cfg.enabled30ml;
+    const anyEnabled = next5 || next10 || next30;
+
+    persistUpdate({
+      hasDecants: anyEnabled,
+      decant5mlEnabled: next5,
+      decant10mlEnabled: next10,
+      decant30mlEnabled: next30,
+      decants5ml: product.decants5ml ?? 0,
+      decants10ml: product.decants10ml ?? 0,
+      decants30ml: product.decants30ml ?? 0,
+      decant5mlPrice: product.decant5mlPrice || defaults['5ml'],
+      decant10mlPrice: product.decant10mlPrice || defaults['10ml'],
+      decant30mlPrice: product.decant30mlPrice || defaults['30ml'],
+    });
+  };
+
+  const commitStock = (size: DecantSize, rawVal: string) => {
+    const parsed = Math.max(0, Math.floor(Number(rawVal) || 0));
+    if (size === '5ml') {
+      setDraft5(String(parsed));
+      if (parsed !== (product.decants5ml ?? 0)) persistUpdate({ decants5ml: parsed });
+    } else if (size === '10ml') {
+      setDraft10(String(parsed));
+      if (parsed !== (product.decants10ml ?? 0)) persistUpdate({ decants10ml: parsed });
+    } else {
+      setDraft30(String(parsed));
+      if (parsed !== (product.decants30ml ?? 0)) persistUpdate({ decants30ml: parsed });
+    }
+  };
+
+  if (!cfg.hasAny) {
+    if (!isAdmin) return null;
+    return (
+      <div className="mt-1.5">
+        <button
+          type="button"
+          onClick={handleEnableDecants}
+          disabled={isSaving}
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-purple-700 hover:bg-purple-50 border border-dashed border-slate-300 hover:border-purple-200 px-2 py-0.5 rounded-full transition-colors disabled:opacity-50"
+          title="Habilitar venta de decants (activa 5ml por defecto)"
+        >
+          <Droplet className="w-3 h-3" />
+          + Decants
+        </button>
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    const activeSizes = DECANT_SIZES.filter((s) => isDecantSizeEnabled(product, s));
+    if (activeSizes.length === 0) return null;
+    return (
+      <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+        {activeSizes.map((size) => {
+          const stock = size === '5ml' ? (product.decants5ml ?? 0) : size === '10ml' ? (product.decants10ml ?? 0) : (product.decants30ml ?? 0);
+          return (
+            <span
+              key={size}
+              className="inline-flex items-center gap-1 bg-purple-50 text-purple-700 px-2 py-0.5 rounded-full text-[11px] font-medium border border-purple-100"
+            >
+              <Droplet className="w-2.5 h-2.5" /> {size}: {stock}
+            </span>
+          );
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+      {DECANT_SIZES.map((size) => {
+        const enabled = isDecantSizeEnabled(product, size);
+        const draftVal = size === '5ml' ? draft5 : size === '10ml' ? draft10 : draft30;
+        const setDraftVal = size === '5ml' ? setDraft5 : size === '10ml' ? setDraft10 : setDraft30;
+
+        return (
+          <div
+            key={size}
+            className={`inline-flex items-center rounded-full border text-[11px] transition-colors ${
+              enabled
+                ? 'bg-purple-50 border-purple-200 text-purple-800'
+                : 'bg-gray-50 border-gray-200 text-gray-400'
+            }`}
+          >
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={() => handleToggleSize(size)}
+              className={`px-2 py-0.5 font-medium rounded-full transition-colors ${
+                enabled ? 'text-purple-800 hover:bg-purple-100' : 'text-gray-400 hover:text-gray-600'
+              }`}
+              title={enabled ? `Desactivar ${size}` : `Activar ${size}`}
+            >
+              {size}
+            </button>
+            {enabled && (
+              <input
+                type="number"
+                min="0"
+                aria-label={`Stock ${size}`}
+                disabled={isSaving}
+                value={draftVal}
+                onChange={(e) => setDraftVal(e.target.value)}
+                onBlur={(e) => commitStock(size, e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="w-11 mr-1 px-1 py-0 text-center text-[11px] font-semibold bg-white text-purple-900 border border-purple-200 rounded-full focus:outline-none focus:ring-1 focus:ring-purple-400"
+              />
+            )}
+          </div>
+        );
+      })}
+      <button
+        type="button"
+        disabled={isSaving}
+        onClick={handleDisableDecants}
+        className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors disabled:opacity-50"
+        title="Deshabilitar todos los decants"
+      >
+        <X className="w-3 h-3" />
+        <span className="hidden sm:inline">Ocultar</span>
+      </button>
+    </div>
+  );
+};
 
 const Inventory = () => {
   const { isAdmin } = useAuth();
@@ -61,7 +249,6 @@ const Inventory = () => {
   const [inputValue, setInputValue] = useState('');
   const [activeTab, setActiveTab] = useState<'all' | 'perfumes' | 'decants'>('all');
   const [decantsSortOrder, setDecantsSortOrder] = useState<'desc' | 'asc'>('desc');
-  const [togglingKey, setTogglingKey] = useState<string | null>(null);
 
   // Edit State
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -78,13 +265,10 @@ const Inventory = () => {
   // Adjust Stock State
   const [isAdjustModalOpen, setIsAdjustModalOpen] = useState(false);
   const [selectedAdjustItem, setSelectedAdjustItem] = useState<InventoryItem | null>(null);
+  const [adjustVariationType, setAdjustVariationType] = useState<'sealed' | '5ml' | '10ml' | '30ml'>('sealed');
   const [adjustQuantity, setAdjustQuantity] = useState<number | ''>('');
   const [adjustDate, setAdjustDate] = useState(new Date().toISOString().split('T')[0]);
   const [adjustReason, setAdjustReason] = useState('');
-
-  // Decants State
-  const [selectedDecantProduct, setSelectedDecantProduct] = useState<InventoryItem | null>(null);
-  const [isDecantModalOpen, setIsDecantModalOpen] = useState(false);
 
 
 
@@ -144,32 +328,6 @@ const Inventory = () => {
     return base;
   }, [sortedProducts, activeTab, searchLower, decantsSortOrder]);
 
-  const handleToggleDecantSize = async (product: InventoryItem, size: DecantSize) => {
-    if (!isAdmin) return;
-    const key = `${product.id}_${size}`;
-    if (togglingKey === key) return;
-
-    const cfg = getDecantConfig(product);
-    const currentEnabled =
-      size === '5ml' ? cfg.enabled5ml : size === '10ml' ? cfg.enabled10ml : cfg.enabled30ml;
-    const nextEnabled = !currentEnabled;
-
-    setTogglingKey(key);
-    try {
-      const updated = await togglePerfumeDecantSize(product, size, nextEnabled);
-      updateLocalInventoryItem(updated);
-      showToast(
-        `Decant ${size} ${nextEnabled ? 'habilitado' : 'deshabilitado'} para ${product.name}`,
-        'success'
-      );
-    } catch (error: any) {
-      console.error('Error toggling decant size:', error);
-      showToast(error.message || 'Error al actualizar el tamaño de decant', 'error');
-    } finally {
-      setTogglingKey(null);
-    }
-  };
-
   const handleMigrateAllPerfumes = async () => {
     try {
       const result = await migrateAllPerfumesDecants();
@@ -214,45 +372,48 @@ const Inventory = () => {
 
   const handleOpenAdjust = (product: InventoryItem) => {
     setSelectedAdjustItem(product);
+    setAdjustVariationType('sealed');
     setAdjustQuantity('');
     setAdjustDate(new Date().toISOString().split('T')[0]);
     setAdjustReason('');
     setIsAdjustModalOpen(true);
   };
 
-  const handleOpenDecant = (product: InventoryItem) => {
-    setSelectedDecantProduct(product);
-    setIsDecantModalOpen(true);
-  };
-
-  const handleDecantConfirm = async (d5: number, d10: number, d30: number) => {
-    if (!selectedDecantProduct) return;
+  const handleInlineDecantUpdate = useCallback(async (updatedItem: InventoryItem) => {
     try {
-      const updated = await prepareDecants(selectedDecantProduct.id, d5, d10, d30);
-      updateLocalInventoryItem(updated);
-      showToast('Decants preparados con éxito', 'success');
+      const saved = await updateInventoryItem(updatedItem);
+      updateLocalInventoryItem(saved);
+      showToast('Decants actualizados', 'success');
     } catch (error: any) {
-      showToast(error.message || 'Error al preparar decants', 'error');
-      throw error;
+      console.error('Error updating decants:', error);
+      showToast(error.message || 'Error al actualizar decants', 'error');
     }
-  };
+  }, [updateLocalInventoryItem, showToast]);
 
   const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedAdjustItem || adjustQuantity === '' || !adjustDate) return;
 
     try {
+      const delta = Number(adjustQuantity);
       await adjustProductStock(
         selectedAdjustItem.id,
-        Number(adjustQuantity),
+        delta,
         adjustDate,
-        adjustReason
+        adjustReason,
+        adjustVariationType
       );
 
-      const updatedItem = {
-        ...selectedAdjustItem,
-        units: selectedAdjustItem.units + Number(adjustQuantity)
-      };
+      const updatedItem: InventoryItem = { ...selectedAdjustItem };
+      if (adjustVariationType === '5ml') {
+        updatedItem.decants5ml = (selectedAdjustItem.decants5ml || 0) + delta;
+      } else if (adjustVariationType === '10ml') {
+        updatedItem.decants10ml = (selectedAdjustItem.decants10ml || 0) + delta;
+      } else if (adjustVariationType === '30ml') {
+        updatedItem.decants30ml = (selectedAdjustItem.decants30ml || 0) + delta;
+      } else {
+        updatedItem.units = selectedAdjustItem.units + delta;
+      }
       updateLocalInventoryItem(updatedItem);
 
       setIsAdjustModalOpen(false);
@@ -273,14 +434,15 @@ const Inventory = () => {
     if (!editItem) return;
 
     try {
+      const { openedBottleMl: _legacyOpened, ...cleanEditItem } = editItem;
       const updatedItem = {
-        ...editItem,
+        ...cleanEditItem,
         ...productData
       };
-      await updateInventoryItem(updatedItem);
+      const saved = await updateInventoryItem(updatedItem);
       setIsEditModalOpen(false);
       setEditItem(null);
-      updateLocalInventoryItem(updatedItem);
+      updateLocalInventoryItem(saved);
       showToast('Producto actualizado con éxito', 'success');
     } catch (error) {
       console.error('Error updating product:', error);
@@ -333,102 +495,6 @@ const Inventory = () => {
       </div>
     );
   }
-
-  const renderDecantSizeControls = (product: InventoryItem, compact: boolean = false) => {
-    if (product.categoryType !== 'Perfumes') return null;
-
-    const cfg = getDecantConfig(product);
-    const totalDecants = getTotalDecantsStock(product);
-    const sizes: { size: DecantSize; enabled: boolean }[] = [
-      { size: '5ml', enabled: cfg.enabled5ml },
-      { size: '10ml', enabled: cfg.enabled10ml },
-      { size: '30ml', enabled: cfg.enabled30ml },
-    ];
-
-    return (
-      <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
-        {sizes.map(({ size, enabled }) => {
-          const stock = getDecantStockForSize(product, size);
-          const key = `${product.id}_${size}`;
-          const isBusy = togglingKey === key;
-
-          if (!isAdmin) {
-            return (
-              <span
-                key={size}
-                className={`inline-flex items-center gap-1 rounded-full font-medium border ${
-                  compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-xs'
-                } ${
-                  enabled
-                    ? 'bg-purple-50 text-purple-700 border-purple-200'
-                    : 'bg-gray-50 text-gray-400 border-dashed border-gray-200'
-                }`}
-              >
-                <Droplet className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />
-                {size}
-                {enabled && `: ${stock}`}
-              </span>
-            );
-          }
-
-          return (
-            <button
-              key={size}
-              type="button"
-              disabled={isBusy}
-              onClick={() => handleToggleDecantSize(product, size)}
-              aria-pressed={enabled}
-              title={
-                enabled
-                  ? `Deshabilitar decant ${size} (Stock actual: ${stock})`
-                  : `Habilitar decant ${size}`
-              }
-              className={`inline-flex items-center gap-1 rounded-full font-semibold border transition-all disabled:opacity-60 ${
-                compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-0.5 text-xs'
-              } ${
-                enabled
-                  ? 'bg-purple-600 text-white border-purple-600 hover:bg-purple-700 shadow-xs'
-                  : 'bg-gray-50 text-gray-500 border-dashed border-gray-300 hover:border-purple-400 hover:text-purple-700 hover:bg-purple-50'
-              }`}
-            >
-              {isBusy ? (
-                <Loader2 className={`${compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} animate-spin`} />
-              ) : (
-                <Droplet className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} />
-              )}
-              <span>{size}</span>
-              {enabled && (
-                <span className="bg-white/20 px-1 rounded text-[10px] font-bold">
-                  {stock}
-                </span>
-              )}
-            </button>
-          );
-        })}
-
-        {cfg.hasAny && (
-          <span
-            className={`inline-flex items-center gap-1 bg-indigo-50 text-indigo-700 rounded-full font-medium border border-indigo-200 ${
-              compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-xs'
-            }`}
-            title="Total de stock en decants activos y cantidad de tamaños habilitados"
-          >
-            {totalDecants} decants · {cfg.enabledCount}/3 tamaños
-          </span>
-        )}
-
-        {(product.openedBottleMl || 0) > 0 && (
-          <span
-            className={`inline-flex items-center gap-1 bg-amber-50 text-amber-700 rounded-full font-medium border border-amber-200 ${
-              compact ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-0.5 text-xs'
-            }`}
-          >
-            <Droplet className={compact ? 'w-2.5 h-2.5' : 'w-3 h-3'} /> Abierto: {product.openedBottleMl}ml
-          </span>
-        )}
-      </div>
-    );
-  };
 
   return (
     <div className="space-y-6">
@@ -709,7 +775,11 @@ const Inventory = () => {
                         {product.capacity && <span className="bg-gray-100 px-1.5 py-0.5 rounded text-gray-600 font-medium">{product.capacity}</span>}
                         {product.gender && <span className="bg-teal-50 text-teal-700 px-1.5 py-0.5 rounded">{product.gender}</span>}
                       </div>
-                      {renderDecantSizeControls(product, false)}
+                      <InlineDecantsControl
+                        product={product}
+                        isAdmin={isAdmin}
+                        onUpdate={handleInlineDecantUpdate}
+                      />
                     </div>
                   </div>
                 </td>
@@ -740,16 +810,6 @@ const Inventory = () => {
                 </td>
                 <td className="px-6 py-4 text-center">
                   <div className="flex items-center justify-center gap-2">
-                    {isAdmin && product.categoryType === 'Perfumes' && getDecantConfig(product).hasAny && (
-                      <button
-                        onClick={() => handleOpenDecant(product)}
-                        className="inline-flex items-center p-1.5 text-purple-600 hover:bg-purple-50 rounded-md transition-colors"
-                        title="Preparar Decants"
-                      >
-                        <Droplet className="w-4 h-4" />
-                      </button>
-                    )}
-
                     {isAdmin && (
                       <button
                         onClick={() => handleOpenAdjust(product)}
@@ -825,7 +885,11 @@ const Inventory = () => {
                       {product.gender && <span className="bg-teal-50 text-teal-700 px-1.5 py-0.5 rounded border border-teal-100 text-[10px]">{product.gender}</span>}
                     </div>
 
-                    {renderDecantSizeControls(product, true)}
+                    <InlineDecantsControl
+                      product={product}
+                      isAdmin={isAdmin}
+                      onUpdate={handleInlineDecantUpdate}
+                    />
 
                     <div className="mt-2 flex items-center justify-between">
                       <div className="text-sm font-bold text-slate-800">
@@ -842,15 +906,6 @@ const Inventory = () => {
                 </div>
 
                 <div className="flex items-center gap-2 pt-2 border-t border-gray-50">
-                  {isAdmin && product.categoryType === 'Perfumes' && getDecantConfig(product).hasAny && (
-                    <button
-                      onClick={() => handleOpenDecant(product)}
-                      className="flex-1 flex items-center justify-center gap-1.5 min-h-[44px] bg-purple-50 text-purple-600 hover:bg-purple-100 rounded-lg text-sm font-medium transition-colors"
-                    >
-                      <Droplet className="w-4 h-4" /> Decants
-                    </button>
-                  )}
-
                   {isAdmin && (
                     <button
                       onClick={() => handleOpenAdjust(product)}
@@ -883,13 +938,6 @@ const Inventory = () => {
         )}
       </div>
 
-      <PrepareDecantsModal
-        isOpen={isDecantModalOpen}
-        onClose={() => setIsDecantModalOpen(false)}
-        product={selectedDecantProduct}
-        onConfirm={handleDecantConfirm}
-      />
-
       <BulkDecantsModal
         isOpen={isBulkDecantsOpen}
         onClose={() => setIsBulkDecantsOpen(false)}
@@ -897,9 +945,23 @@ const Inventory = () => {
         onMigrateAll={handleMigrateAllPerfumes}
         onBulkToggleSize={handleBulkToggleSize}
       />
-
       {/* Adjust Stock Modal */}
-      {isAdjustModalOpen && selectedAdjustItem && (
+      {isAdjustModalOpen && selectedAdjustItem && (() => {
+        const currentStockForSelected =
+          adjustVariationType === '5ml'
+            ? (selectedAdjustItem.decants5ml || 0)
+            : adjustVariationType === '10ml'
+            ? (selectedAdjustItem.decants10ml || 0)
+            : adjustVariationType === '30ml'
+            ? (selectedAdjustItem.decants30ml || 0)
+            : selectedAdjustItem.units;
+
+        const enabledDecantOptions =
+          selectedAdjustItem.categoryType === 'Perfumes' && selectedAdjustItem.hasDecants
+            ? DECANT_SIZES.filter((size) => isDecantSizeEnabled(selectedAdjustItem, size))
+            : [];
+
+        return (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50 backdrop-blur-sm">
           <div className="bg-white rounded-xl shadow-xl w-full max-w-md overflow-hidden">
             <div className="px-6 py-4 border-b border-gray-200 flex justify-between items-center bg-blue-50">
@@ -916,10 +978,33 @@ const Inventory = () => {
               <div className="bg-gray-50 p-3 rounded-md mb-4">
                 <p className="font-medium text-gray-900">{selectedAdjustItem.name}</p>
                 <div className="text-sm text-gray-500 mt-1 flex justify-between">
-                  <span>Stock Actual:</span>
-                  <span className="font-bold text-gray-900">{selectedAdjustItem.units} unid.</span>
+                  <span>Stock Actual ({adjustVariationType === 'sealed' ? 'Sellado' : `Decant ${adjustVariationType}`}):</span>
+                  <span className="font-bold text-gray-900">{currentStockForSelected} unid.</span>
                 </div>
               </div>
+
+              {enabledDecantOptions.length > 0 && (
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Presentación a Ajustar
+                  </label>
+                  <select
+                    value={adjustVariationType}
+                    onChange={(e) => setAdjustVariationType(e.target.value as 'sealed' | '5ml' | '10ml' | '30ml')}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-blue-500 focus:border-blue-500 bg-white"
+                  >
+                    <option value="sealed">Frasco sellado ({selectedAdjustItem.units} unid.)</option>
+                    {enabledDecantOptions.map((size) => {
+                      const stock = size === '5ml' ? (selectedAdjustItem.decants5ml || 0) : size === '10ml' ? (selectedAdjustItem.decants10ml || 0) : (selectedAdjustItem.decants30ml || 0);
+                      return (
+                        <option key={size} value={size}>
+                          Decant {size} ({stock} unid.)
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              )}
 
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">
@@ -975,7 +1060,7 @@ const Inventory = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={!adjustQuantity || (selectedAdjustItem.units + Number(adjustQuantity) < 0)}
+                  disabled={!adjustQuantity || (currentStockForSelected + Number(adjustQuantity) < 0)}
                   className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:bg-blue-300"
                 >
                   Confirmar Ajuste
@@ -984,7 +1069,8 @@ const Inventory = () => {
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Edit Product Modal */}
       {isEditModalOpen && editItem && (

@@ -1,11 +1,10 @@
 import { useState, useEffect, useMemo } from 'react';
 import { Product, InventoryItem } from '../types';
-import { Image as ImageIcon, Plus, Save, X, Search, Droplet } from 'lucide-react';
+import { Image as ImageIcon, Plus, Save, X, Search } from 'lucide-react';
 import imageCompression from 'browser-image-compression';
 import { useToast } from '../context/ToastContext';
 import { useInventory } from '../context/InventoryContext';
 import { useAuth } from '../context/AuthContext';
-import { searchInventoryItems } from '../services/db';
 import { getDecantConfig } from '../utils/decants';
 import { calculateDecantPrices } from '../utils/pricing';
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
@@ -36,19 +35,19 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
   const [barcode, setBarcode] = useState('');
   const [categoryType, setCategoryType] = useState('Skincare'); // Main category
 
-  // Decants State (independent per size)
+  // Decants State
+  const [hasDecants, setHasDecants] = useState(false);
   const [decant5mlEnabled, setDecant5mlEnabled] = useState(false);
-  const [decant10mlEnabled, setDecant10mlEnabled] = useState(false);
-  const [decant30mlEnabled, setDecant30mlEnabled] = useState(false);
   const [decants5ml, setDecants5ml] = useState<number | ''>('');
   const [decant5mlPrice, setDecant5mlPrice] = useState<number | ''>('');
+  const [decant10mlEnabled, setDecant10mlEnabled] = useState(false);
   const [decants10ml, setDecants10ml] = useState<number | ''>('');
   const [decant10mlPrice, setDecant10mlPrice] = useState<number | ''>('');
+  const [decant30mlEnabled, setDecant30mlEnabled] = useState(false);
   const [decants30ml, setDecants30ml] = useState<number | ''>('');
   const [decant30mlPrice, setDecant30mlPrice] = useState<number | ''>('');
-  const [openedBottleMl, setOpenedBottleMl] = useState<number | ''>('');
 
-  const hasAnyDecantEnabled = decant5mlEnabled || decant10mlEnabled || decant30mlEnabled;
+  const hasAnyDecantEnabled = hasDecants && (decant5mlEnabled || decant10mlEnabled || decant30mlEnabled);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -116,18 +115,18 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
     setWholesalePrice(p.wholesalePrice || '');
     setSellingPrice(p.sellingPrice || '');
 
-    // Decants (with backward compatibility: legacy hasDecants -> 5ml enabled, 10ml/30ml disabled)
+    // Decants
     const decantCfg = getDecantConfig(p);
+    setHasDecants(decantCfg.hasAny);
     setDecant5mlEnabled(decantCfg.enabled5ml);
     setDecant10mlEnabled(decantCfg.enabled10ml);
     setDecant30mlEnabled(decantCfg.enabled30ml);
-    setDecants5ml((p as any).decants5ml ?? '');
-    setDecant5mlPrice((p as any).decant5mlPrice ?? '');
-    setDecants10ml((p as any).decants10ml ?? '');
-    setDecant10mlPrice((p as any).decant10mlPrice ?? '');
-    setDecants30ml((p as any).decants30ml ?? '');
-    setDecant30mlPrice((p as any).decant30mlPrice ?? '');
-    setOpenedBottleMl((p as any).openedBottleMl ?? '');
+    setDecants5ml(p.decants5ml ?? '');
+    setDecant5mlPrice(p.decant5mlPrice ?? '');
+    setDecants10ml(p.decants10ml ?? '');
+    setDecant10mlPrice(p.decant10mlPrice ?? '');
+    setDecants30ml(p.decants30ml ?? '');
+    setDecant30mlPrice(p.decant30mlPrice ?? '');
 
     // Reset search
     setShowProductSearch(false);
@@ -154,16 +153,16 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
       setOriginalPrice(editingProduct.originalPrice || '');
 
       const decantCfg = getDecantConfig(editingProduct);
+      setHasDecants(decantCfg.hasAny);
       setDecant5mlEnabled(decantCfg.enabled5ml);
       setDecant10mlEnabled(decantCfg.enabled10ml);
       setDecant30mlEnabled(decantCfg.enabled30ml);
-      setDecants5ml((editingProduct as any).decants5ml ?? '');
-      setDecant5mlPrice((editingProduct as any).decant5mlPrice ?? '');
-      setDecants10ml((editingProduct as any).decants10ml ?? '');
-      setDecant10mlPrice((editingProduct as any).decant10mlPrice ?? '');
-      setDecants30ml((editingProduct as any).decants30ml ?? '');
-      setDecant30mlPrice((editingProduct as any).decant30mlPrice ?? '');
-      setOpenedBottleMl((editingProduct as any).openedBottleMl ?? '');
+      setDecants5ml(editingProduct.decants5ml ?? '');
+      setDecant5mlPrice(editingProduct.decant5mlPrice ?? '');
+      setDecants10ml(editingProduct.decants10ml ?? '');
+      setDecant10mlPrice(editingProduct.decant10mlPrice ?? '');
+      setDecants30ml(editingProduct.decants30ml ?? '');
+      setDecant30mlPrice(editingProduct.decant30mlPrice ?? '');
     } else {
       resetForm();
     }
@@ -186,16 +185,16 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
     setSellingPrice('');
     setOriginalPrice('');
 
+    setHasDecants(false);
     setDecant5mlEnabled(false);
-    setDecant10mlEnabled(false);
-    setDecant30mlEnabled(false);
     setDecants5ml('');
     setDecant5mlPrice('');
+    setDecant10mlEnabled(false);
     setDecants10ml('');
     setDecant10mlPrice('');
+    setDecant30mlEnabled(false);
     setDecants30ml('');
     setDecant30mlPrice('');
-    setOpenedBottleMl('');
   };
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -305,17 +304,16 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
 
       if (categoryType === 'Perfumes') {
         productPayload.hasDecants = hasAnyDecantEnabled;
-        productPayload.decant5mlEnabled = decant5mlEnabled;
-        productPayload.decant10mlEnabled = decant10mlEnabled;
-        productPayload.decant30mlEnabled = decant30mlEnabled;
-        // Always preserve existing stock/price fields so disabling a size never loses prior data
+        productPayload.decant5mlEnabled = hasDecants ? decant5mlEnabled : false;
+        productPayload.decant10mlEnabled = hasDecants ? decant10mlEnabled : false;
+        productPayload.decant30mlEnabled = hasDecants ? decant30mlEnabled : false;
+        // Preserve existing stock/price fields so disabling a size never loses prior data
         if (decants5ml !== '') productPayload.decants5ml = Number(decants5ml);
         if (decant5mlPrice !== '') productPayload.decant5mlPrice = Number(decant5mlPrice);
         if (decants10ml !== '') productPayload.decants10ml = Number(decants10ml);
         if (decant10mlPrice !== '') productPayload.decant10mlPrice = Number(decant10mlPrice);
         if (decants30ml !== '') productPayload.decants30ml = Number(decants30ml);
         if (decant30mlPrice !== '') productPayload.decant30mlPrice = Number(decant30mlPrice);
-        if (openedBottleMl !== '') productPayload.openedBottleMl = Number(openedBottleMl);
       }
 
       // We await onAdd here so if there's an error we don't clear the form
@@ -667,195 +665,142 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
       </div>
 
       {categoryType === 'Perfumes' && (
-        <div className="bg-white p-6 rounded-xl shadow-sm border border-teal-100">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-            <div>
-              <h3 className="text-lg font-semibold text-teal-900 flex items-center gap-2">
-                <Droplet className="w-5 h-5 text-purple-600" />
-                Venta de Decants
-              </h3>
-              <p className="text-xs text-gray-500 mt-0.5">
-                Habilita o deshabilita cada tamaño de forma independiente (5ml, 10ml y 30ml).
-              </p>
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={() => setDecant5mlEnabled(prev => !prev)}
-                aria-pressed={decant5mlEnabled}
-                className={`px-3 py-1.5 rounded-lg text-sm font-semibold border transition-all flex items-center gap-1.5 ${
-                  decant5mlEnabled
-                    ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
-                    : 'bg-gray-50 text-gray-600 border-gray-300 hover:bg-gray-100'
-                }`}
-              >
-                <span className={`w-2 h-2 rounded-full ${decant5mlEnabled ? 'bg-white' : 'bg-gray-400'}`} />
-                5ml {decant5mlEnabled ? 'Activo' : 'Inactivo'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDecant10mlEnabled(prev => !prev)}
-                aria-pressed={decant10mlEnabled}
-                className={`px-3 py-1.5 rounded-lg text-sm font-semibold border transition-all flex items-center gap-1.5 ${
-                  decant10mlEnabled
-                    ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
-                    : 'bg-gray-50 text-gray-600 border-gray-300 hover:bg-gray-100'
-                }`}
-              >
-                <span className={`w-2 h-2 rounded-full ${decant10mlEnabled ? 'bg-white' : 'bg-gray-400'}`} />
-                10ml {decant10mlEnabled ? 'Activo' : 'Inactivo'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDecant30mlEnabled(prev => !prev)}
-                aria-pressed={decant30mlEnabled}
-                className={`px-3 py-1.5 rounded-lg text-sm font-semibold border transition-all flex items-center gap-1.5 ${
-                  decant30mlEnabled
-                    ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
-                    : 'bg-gray-50 text-gray-600 border-gray-300 hover:bg-gray-100'
-                }`}
-              >
-                <span className={`w-2 h-2 rounded-full ${decant30mlEnabled ? 'bg-white' : 'bg-gray-400'}`} />
-                30ml {decant30mlEnabled ? 'Activo' : 'Inactivo'}
-              </button>
-            </div>
+        <div className="bg-white p-4 md:p-5 rounded-xl shadow-sm border border-teal-100">
+          <div className={`flex items-center justify-between ${hasDecants ? 'mb-4' : ''}`}>
+            <h3 className="text-base font-semibold text-teal-900">Venta de Decants</h3>
+            <label className="flex items-center cursor-pointer">
+              <div className="relative">
+                <input
+                  type="checkbox"
+                  className="sr-only"
+                  checked={hasDecants}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setHasDecants(checked);
+                    if (checked && !decant5mlEnabled && !decant10mlEnabled && !decant30mlEnabled) {
+                      setDecant5mlEnabled(true);
+                    }
+                  }}
+                />
+                <div className={`block w-10 h-6 rounded-full transition-colors ${hasDecants ? 'bg-teal-500' : 'bg-gray-300'}`}></div>
+                <div className={`absolute left-1 top-1 bg-white w-4 h-4 rounded-full transition-transform ${hasDecants ? 'transform translate-x-4' : ''}`}></div>
+              </div>
+              <span className="ml-3 text-sm font-medium text-gray-700">{hasDecants ? 'Habilitado' : 'Habilitar'}</span>
+            </label>
           </div>
 
-          {hasAnyDecantEnabled ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6">
+          {hasDecants && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               {/* 5ml */}
-              <div className={`p-4 border rounded-lg transition-all ${decant5mlEnabled ? 'border-purple-200 bg-purple-50/40' : 'border-gray-200 bg-gray-50/60 opacity-60'}`}>
-                <div className="flex items-center justify-between mb-3">
-                  <h4 className={`font-medium ${decant5mlEnabled ? 'text-purple-900' : 'text-gray-500'}`}>Decants 5ml</h4>
-                  <button
-                    type="button"
-                    onClick={() => setDecant5mlEnabled(prev => !prev)}
-                    className={`text-xs px-2 py-0.5 rounded font-medium ${decant5mlEnabled ? 'bg-purple-100 text-purple-700' : 'bg-gray-200 text-gray-600'}`}
-                  >
-                    {decant5mlEnabled ? 'Habilitado' : 'Deshabilitado'}
-                  </button>
-                </div>
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Stock (Unidades)</label>
-                    <input
-                      type="number"
-                      disabled={!decant5mlEnabled}
-                      value={decants5ml}
-                      onChange={(e) => setDecants5ml(e.target.value === '' ? '' : Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:bg-gray-100 disabled:cursor-not-allowed"
-                    />
+              <div className={`p-4 border rounded-lg transition-colors ${decant5mlEnabled ? 'border-teal-200 bg-teal-50/30' : 'border-gray-200 bg-gray-50/60'}`}>
+                <label className="flex items-center justify-between cursor-pointer mb-2">
+                  <span className={`font-medium ${decant5mlEnabled ? 'text-teal-800' : 'text-gray-500'}`}>Decants 5ml</span>
+                  <input
+                    type="checkbox"
+                    checked={decant5mlEnabled}
+                    onChange={(e) => setDecant5mlEnabled(e.target.checked)}
+                    className="h-4 w-4 text-teal-600 rounded border-gray-300 focus:ring-teal-500"
+                  />
+                </label>
+                {decant5mlEnabled && (
+                  <div className="space-y-3 mt-3">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-600 mb-1">Stock (Unidades)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={decants5ml}
+                        onChange={(e) => setDecants5ml(e.target.value === '' ? '' : Number(e.target.value))}
+                        className="w-full px-3 py-2 border border-gray-300 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-gray-600 mb-1">Precio (Bs)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={decant5mlPrice}
+                        onChange={(e) => setDecant5mlPrice(e.target.value === '' ? '' : Number(e.target.value))}
+                        className="w-full px-3 py-2 border border-teal-200 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Precio (Bs)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      disabled={!decant5mlEnabled}
-                      value={decant5mlPrice}
-                      onChange={(e) => setDecant5mlPrice(e.target.value === '' ? '' : Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-purple-200 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:bg-gray-100 disabled:cursor-not-allowed"
-                    />
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* 10ml */}
-              <div className={`p-4 border rounded-lg transition-all ${decant10mlEnabled ? 'border-purple-200 bg-purple-50/40' : 'border-gray-200 bg-gray-50/60 opacity-60'}`}>
-                <div className="flex items-center justify-between mb-3">
-                  <h4 className={`font-medium ${decant10mlEnabled ? 'text-purple-900' : 'text-gray-500'}`}>Decants 10ml</h4>
-                  <button
-                    type="button"
-                    onClick={() => setDecant10mlEnabled(prev => !prev)}
-                    className={`text-xs px-2 py-0.5 rounded font-medium ${decant10mlEnabled ? 'bg-purple-100 text-purple-700' : 'bg-gray-200 text-gray-600'}`}
-                  >
-                    {decant10mlEnabled ? 'Habilitado' : 'Deshabilitado'}
-                  </button>
-                </div>
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Stock (Unidades)</label>
-                    <input
-                      type="number"
-                      disabled={!decant10mlEnabled}
-                      value={decants10ml}
-                      onChange={(e) => setDecants10ml(e.target.value === '' ? '' : Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:bg-gray-100 disabled:cursor-not-allowed"
-                    />
+              <div className={`p-4 border rounded-lg transition-colors ${decant10mlEnabled ? 'border-teal-200 bg-teal-50/30' : 'border-gray-200 bg-gray-50/60'}`}>
+                <label className="flex items-center justify-between cursor-pointer mb-2">
+                  <span className={`font-medium ${decant10mlEnabled ? 'text-teal-800' : 'text-gray-500'}`}>Decants 10ml</span>
+                  <input
+                    type="checkbox"
+                    checked={decant10mlEnabled}
+                    onChange={(e) => setDecant10mlEnabled(e.target.checked)}
+                    className="h-4 w-4 text-teal-600 rounded border-gray-300 focus:ring-teal-500"
+                  />
+                </label>
+                {decant10mlEnabled && (
+                  <div className="space-y-3 mt-3">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-600 mb-1">Stock (Unidades)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={decants10ml}
+                        onChange={(e) => setDecants10ml(e.target.value === '' ? '' : Number(e.target.value))}
+                        className="w-full px-3 py-2 border border-gray-300 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-gray-600 mb-1">Precio (Bs)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={decant10mlPrice}
+                        onChange={(e) => setDecant10mlPrice(e.target.value === '' ? '' : Number(e.target.value))}
+                        className="w-full px-3 py-2 border border-teal-200 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Precio (Bs)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      disabled={!decant10mlEnabled}
-                      value={decant10mlPrice}
-                      onChange={(e) => setDecant10mlPrice(e.target.value === '' ? '' : Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-purple-200 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:bg-gray-100 disabled:cursor-not-allowed"
-                    />
-                  </div>
-                </div>
+                )}
               </div>
 
               {/* 30ml */}
-              <div className={`p-4 border rounded-lg transition-all ${decant30mlEnabled ? 'border-purple-200 bg-purple-50/40' : 'border-gray-200 bg-gray-50/60 opacity-60'}`}>
-                <div className="flex items-center justify-between mb-3">
-                  <h4 className={`font-medium ${decant30mlEnabled ? 'text-purple-900' : 'text-gray-500'}`}>Decants 30ml</h4>
-                  <button
-                    type="button"
-                    onClick={() => setDecant30mlEnabled(prev => !prev)}
-                    className={`text-xs px-2 py-0.5 rounded font-medium ${decant30mlEnabled ? 'bg-purple-100 text-purple-700' : 'bg-gray-200 text-gray-600'}`}
-                  >
-                    {decant30mlEnabled ? 'Habilitado' : 'Deshabilitado'}
-                  </button>
-                </div>
-                <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Stock (Unidades)</label>
-                    <input
-                      type="number"
-                      disabled={!decant30mlEnabled}
-                      value={decants30ml}
-                      onChange={(e) => setDecants30ml(e.target.value === '' ? '' : Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:bg-gray-100 disabled:cursor-not-allowed"
-                    />
+              <div className={`p-4 border rounded-lg transition-colors ${decant30mlEnabled ? 'border-teal-200 bg-teal-50/30' : 'border-gray-200 bg-gray-50/60'}`}>
+                <label className="flex items-center justify-between cursor-pointer mb-2">
+                  <span className={`font-medium ${decant30mlEnabled ? 'text-teal-800' : 'text-gray-500'}`}>Decants 30ml</span>
+                  <input
+                    type="checkbox"
+                    checked={decant30mlEnabled}
+                    onChange={(e) => setDecant30mlEnabled(e.target.checked)}
+                    className="h-4 w-4 text-teal-600 rounded border-gray-300 focus:ring-teal-500"
+                  />
+                </label>
+                {decant30mlEnabled && (
+                  <div className="space-y-3 mt-3">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-600 mb-1">Stock (Unidades)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={decants30ml}
+                        onChange={(e) => setDecants30ml(e.target.value === '' ? '' : Number(e.target.value))}
+                        className="w-full px-3 py-2 border border-gray-300 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-gray-600 mb-1">Precio (Bs)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={decant30mlPrice}
+                        onChange={(e) => setDecant30mlPrice(e.target.value === '' ? '' : Number(e.target.value))}
+                        className="w-full px-3 py-2 border border-teal-200 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-teal-500"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-gray-600 mb-1">Precio (Bs)</label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      disabled={!decant30mlEnabled}
-                      value={decant30mlPrice}
-                      onChange={(e) => setDecant30mlPrice(e.target.value === '' ? '' : Number(e.target.value))}
-                      className="w-full px-3 py-2 border border-purple-200 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-purple-500 disabled:bg-gray-100 disabled:cursor-not-allowed"
-                    />
-                  </div>
-                </div>
+                )}
               </div>
-
-              {/* Opened Bottle Ml Info */}
-              <div className="col-span-1 sm:col-span-2 md:col-span-3">
-                <div className="flex items-center gap-4 bg-yellow-50 p-3 rounded-lg border border-yellow-200">
-                  <div className="flex-1">
-                    <label className="block text-sm font-medium text-yellow-800 mb-1">Mililitros restantes (Botella Abierta)</label>
-                    <p className="text-xs text-yellow-700">Para control interno de cuánto líquido queda de la botella usada para decants.</p>
-                  </div>
-                  <div className="w-32">
-                    <input
-                      type="number"
-                      value={openedBottleMl}
-                      onChange={(e) => setOpenedBottleMl(e.target.value === '' ? '' : Number(e.target.value))}
-                      placeholder="Ej. 75"
-                      className="w-full px-3 py-2 border border-yellow-300 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-yellow-500"
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <div className="text-sm text-gray-500 bg-gray-50 border border-dashed border-gray-200 rounded-lg p-4 text-center">
-              Activa uno o más tamaños (5ml, 10ml o 30ml) arriba para configurar stock y precios de decants.
             </div>
           )}
         </div>

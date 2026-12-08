@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { Package, ShoppingBag, Filter, Search, MapPin, X, Plus, Minus, ArrowLeft } from 'lucide-react';
 import { getPublicInventoryItems, getAllPublicInventoryItems, getCatalogConfig, PaginatedResult } from '../services/db';
 import { normalizeText } from '../utils/textUtils';
-import { getEffectiveOriginalPrice } from '../utils/pricing';
+import { getEffectiveOriginalPrice, getEnabledDecants } from '../utils/pricing';
 import ProductCarousel from '../components/ProductCarousel';
 import { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { useToast } from '../context/ToastContext';
@@ -431,6 +431,7 @@ const Catalog = () => {
                   const displayCapacity = product.capacity;
                   const hasDiscount = Boolean(originalPrice && originalPrice > displayPrice);
                   const discountPercent = hasDiscount && originalPrice ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100) : 0;
+                  const enabledDecants = getEnabledDecants(product).filter((d) => d.price > 0);
 
                   return (
                     <div key={product.id} className="bg-white rounded-3xl shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-gray-100 overflow-hidden hover:shadow-[0_20px_40px_rgba(107,33,168,0.08)] hover:-translate-y-1 transition-all duration-300 group flex flex-col">
@@ -484,6 +485,19 @@ const Catalog = () => {
                           </span>
                         )}
                       </div>
+
+                      {enabledDecants.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mb-3">
+                          {enabledDecants.map((decant) => (
+                            <span
+                              key={decant.size}
+                              className="bg-purple-50 border border-purple-100 text-purple-700 text-[10px] px-2 py-0.5 rounded-full font-semibold"
+                            >
+                              {decant.size} · Bs. {decant.price}
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       {/* Price and Action */}
                       <div className="mt-auto pt-4 border-t border-gray-50 flex items-end justify-between">

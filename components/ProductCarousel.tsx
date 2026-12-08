@@ -1,6 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
-import { getEffectiveOriginalPrice } from '../utils/pricing';
+import { getEffectiveOriginalPrice, getEnabledDecants } from '../utils/pricing';
 
 interface ProductCarouselProps {
   title: string;
@@ -68,6 +68,7 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
           const displayCapacity = product.capacity;
           const hasDiscount = Boolean(originalPrice && originalPrice > displayPrice);
           const discountPercent = hasDiscount && originalPrice ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100) : 0;
+          const enabledDecants = getEnabledDecants(product).filter((d) => d.price > 0);
 
           return (
             <div key={product.id} className="w-[42vw] sm:w-[220px] md:w-[28vw] flex-shrink-0 snap-start bg-white rounded-2xl shadow-[0_4px_20px_rgb(0,0,0,0.04)] border border-gray-100 overflow-hidden hover:shadow-[0_10px_30px_rgba(20,184,166,0.1)] transition-all duration-300 group flex flex-col">
@@ -121,6 +122,19 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
                     </span>
                   )}
                 </div>
+
+                {enabledDecants.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mb-2">
+                    {enabledDecants.map((decant) => (
+                      <span
+                        key={decant.size}
+                        className="bg-purple-50 border border-purple-100 text-purple-700 text-[8px] sm:text-[9px] px-1.5 py-0.5 rounded-full font-semibold"
+                      >
+                        {decant.size} · Bs. {decant.price}
+                      </span>
+                    ))}
+                  </div>
+                )}
 
                 {/* Price and Action */}
                 <div className="mt-auto pt-3 border-t border-gray-50 flex items-end justify-between">
