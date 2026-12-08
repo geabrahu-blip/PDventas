@@ -3,7 +3,7 @@ import { Package, ShoppingBag, Filter, Search, MapPin, X, Plus, Minus } from 'lu
 import { getPublicInventoryItems, getAllPublicInventoryItems, PaginatedResult } from '../services/db';
 import { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 
-const WHATSAPP_NUMBER = "59169236994";
+const WHATSAPP_NUMBER = "59164923445";
 const TABS = ['Todos', 'Varón', 'Mujer', 'Unisex'];
 const MAPS_LINK = "https://maps.app.goo.gl/t2jfDuZRuqwrjD9X8?g_st=aw";
 
