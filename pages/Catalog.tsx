@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { Package, ShoppingBag, Filter, Search, MapPin, X, Plus, Minus, ArrowLeft } from 'lucide-react';
 import { getPublicInventoryItems, getAllPublicInventoryItems, getCatalogConfig, PaginatedResult } from '../services/db';
 import { normalizeText } from '../utils/textUtils';
+import { getEffectiveOriginalPrice } from '../utils/pricing';
 import ProductCarousel from '../components/ProductCarousel';
 import { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
 import { useToast } from '../context/ToastContext';
@@ -426,10 +427,10 @@ const Catalog = () => {
                 {dedupedProducts.map(product => {
                   const displayImage = product.image;
                   const displayPrice = product.sellingPrice;
-                  const originalPrice = product.originalPrice;
+                  const originalPrice = getEffectiveOriginalPrice(displayPrice, product.originalPrice);
                   const displayCapacity = product.capacity;
-                  const hasDiscount = originalPrice && originalPrice > displayPrice;
-                  const discountPercent = hasDiscount ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100) : 0;
+                  const hasDiscount = Boolean(originalPrice && originalPrice > displayPrice);
+                  const discountPercent = hasDiscount && originalPrice ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100) : 0;
 
                   return (
                     <div key={product.id} className="bg-white rounded-3xl shadow-[0_8px_30px_rgb(0,0,0,0.04)] border border-gray-100 overflow-hidden hover:shadow-[0_20px_40px_rgba(107,33,168,0.08)] hover:-translate-y-1 transition-all duration-300 group flex flex-col">

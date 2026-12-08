@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
+import { getEffectiveOriginalPrice } from '../utils/pricing';
 
 interface ProductCarouselProps {
   title: string;
@@ -63,10 +64,10 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
         {products.map(product => {
           const displayImage = product.image;
           const displayPrice = product.sellingPrice;
-          const originalPrice = product.originalPrice;
+          const originalPrice = getEffectiveOriginalPrice(displayPrice, product.originalPrice);
           const displayCapacity = product.capacity;
-          const hasDiscount = originalPrice && originalPrice > displayPrice;
-          const discountPercent = hasDiscount ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100) : 0;
+          const hasDiscount = Boolean(originalPrice && originalPrice > displayPrice);
+          const discountPercent = hasDiscount && originalPrice ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100) : 0;
 
           return (
             <div key={product.id} className="w-[42vw] sm:w-[220px] md:w-[28vw] flex-shrink-0 snap-start bg-white rounded-2xl shadow-[0_4px_20px_rgb(0,0,0,0.04)] border border-gray-100 overflow-hidden hover:shadow-[0_10px_30px_rgba(20,184,166,0.1)] transition-all duration-300 group flex flex-col">
