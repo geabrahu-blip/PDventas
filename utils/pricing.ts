@@ -45,3 +45,65 @@ export const calculateDecantPrices = (retailPrice: number) => {
     '30ml': price30ml,
   };
 };
+
+export type DecantSize = '5ml' | '10ml' | '30ml';
+
+export interface DecantCapableItem {
+  categoryType?: string;
+  hasDecants?: boolean;
+  decant5mlEnabled?: boolean;
+  decants5ml?: number;
+  decant5mlPrice?: number;
+  decant10mlEnabled?: boolean;
+  decants10ml?: number;
+  decant10mlPrice?: number;
+  decant30mlEnabled?: boolean;
+  decants30ml?: number;
+  decant30mlPrice?: number;
+}
+
+/**
+ * Determines whether a specific decant size is enabled for a perfume.
+ * - Returns false when hasDecants is falsy.
+ * - Uses the explicit per-size boolean when present.
+ * - For legacy Firestore documents where hasDecants === true and no per-size flag exists,
+ *   treats the size as enabled if it has stock > 0 or price > 0 (or defaults 5ml to true).
+ */
+export const isDecantSizeEnabled = (
+  item: DecantCapableItem | null | undefined,
+  size: DecantSize
+): boolean => {
+  if (!item || !item.hasDecants) return false;
+
+  if (size === '5ml') {
+    if (typeof item.decant5mlEnabled === 'boolean') return item.decant5mlEnabled;
+    return true;
+  }
+  if (size === '10ml') {
+    if (typeof item.decant10mlEnabled === 'boolean') return item.decant10mlEnabled;
+    return (item.decants10ml || 0) > 0 || (item.decant10mlPrice || 0) > 0;
+  }
+  if (typeof item.decant30mlEnabled === 'boolean') return item.decant30mlEnabled;
+  return (item.decants30ml || 0) > 0 || (item.decant30mlPrice || 0) > 0;
+};
+
+export const getEnabledDecants = (item: DecantCapableItem | null | undefined) => {
+  if (!item || item.categoryType !== 'Perfumes' || !item.hasDecants) return [];
+
+  const sizes: DecantSize[] = ['5ml', '10ml', '30ml'];
+  return sizes
+    .filter((size) => isDecantSizeEnabled(item, size))
+    .map((size) => {
+      if (size === '5ml') {
+        return { size, stock: item.decants5ml || 0, price: item.decant5mlPrice || 0 };
+      }
+      if (size === '10ml') {
+        return { size, stock: item.decants10ml || 0, price: item.decant10mlPrice || 0 };
+      }
+      return { size, stock: item.decants30ml || 0, price: item.decant30mlPrice || 0 };
+    });
+};
+
+export const hasAnyEnabledDecant = (item: DecantCapableItem | null | undefined): boolean => {
+  return getEnabledDecants(item).length > 0;
+};

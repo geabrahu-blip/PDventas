@@ -11,6 +11,7 @@ import { Search, ShoppingCart, Plus, Minus, CreditCard, Banknote, Sparkles, Tras
 import { printReceipt } from '../utils/printReceipt';
 import { ProductCard } from '../components/ProductCard';
 import VariationModal from '../components/pos/VariationModal';
+import { hasAnyEnabledDecant } from '../utils/pricing';
 
 interface CartItem {
   product: InventoryItem;
@@ -125,14 +126,13 @@ const POS = () => {
         const vt = productData.variationType;
 
         if (vt && vt !== 'sealed') {
-          // It's a variation (decant or opened). We must update the ORIGINAL product.
+          // It's a decant variation. We must update the ORIGINAL product.
           const origId = productData.originalProductId;
           // Use the accumulated modifications if it exists, otherwise find original
           const baseProd = modificationsMap[origId] || products.find(p => p.id === origId);
           if (baseProd) {
             modificationsMap[origId] = {
               ...baseProd,
-              openedBottleMl: vt === 'opened' ? 0 : baseProd.openedBottleMl,
               decants5ml: vt === '5ml' ? Math.max(0, (baseProd.decants5ml || 0) - item.quantity) : baseProd.decants5ml,
               decants10ml: vt === '10ml' ? Math.max(0, (baseProd.decants10ml || 0) - item.quantity) : baseProd.decants10ml,
               decants30ml: vt === '30ml' ? Math.max(0, (baseProd.decants30ml || 0) - item.quantity) : baseProd.decants30ml,
@@ -213,7 +213,7 @@ const POS = () => {
 
   // Cart operations
   const addToCart = useCallback((product: InventoryItem) => {
-    if (product.categoryType === 'Perfumes' && (product.hasDecants || (product.openedBottleMl && product.openedBottleMl > 0))) {
+    if (product.categoryType === 'Perfumes' && hasAnyEnabledDecant(product)) {
       setSelectedVariationProduct(product);
       setVariationModalOpen(true);
       return;
@@ -238,7 +238,7 @@ const POS = () => {
     });
   }, [showToast]);
 
-  const handleVariationAddToCart = useCallback((product: InventoryItem, variationType: 'sealed' | '5ml' | '10ml' | '30ml' | 'opened', variationPrice: number) => {
+  const handleVariationAddToCart = useCallback((product: InventoryItem, variationType: 'sealed' | '5ml' | '10ml' | '30ml', variationPrice: number) => {
     setVariationModalOpen(false);
     setSelectedVariationProduct(null);
 
@@ -250,9 +250,6 @@ const POS = () => {
     if (variationType === 'sealed') {
       variantName = `${product.name} (Sellado)`;
       unitsAvailable = product.units;
-    } else if (variationType === 'opened') {
-      variantName = `${product.name} (Remate Abierto ${product.openedBottleMl}ml)`;
-      unitsAvailable = 1; // It's a one-time remate
     } else {
       variantName = `${product.name} (Decant ${variationType})`;
       if (variationType === '5ml') unitsAvailable = product.decants5ml || 0;
@@ -369,14 +366,13 @@ const POS = () => {
         const vt = productData.variationType;
 
         if (vt && vt !== 'sealed') {
-          // It's a variation (decant or opened). We must update the ORIGINAL product.
+          // It's a decant variation. We must update the ORIGINAL product.
           const origId = productData.originalProductId;
           // Use the accumulated modifications if it exists, otherwise find original
           const baseProd = modificationsMap[origId] || products.find(p => p.id === origId);
           if (baseProd) {
             modificationsMap[origId] = {
               ...baseProd,
-              openedBottleMl: vt === 'opened' ? 0 : baseProd.openedBottleMl,
               decants5ml: vt === '5ml' ? Math.max(0, (baseProd.decants5ml || 0) - item.quantity) : baseProd.decants5ml,
               decants10ml: vt === '10ml' ? Math.max(0, (baseProd.decants10ml || 0) - item.quantity) : baseProd.decants10ml,
               decants30ml: vt === '30ml' ? Math.max(0, (baseProd.decants30ml || 0) - item.quantity) : baseProd.decants30ml,
