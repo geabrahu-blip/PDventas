@@ -31,6 +31,9 @@ export interface Product {
 
   // Decants
   hasDecants?: boolean;
+  decant5mlEnabled?: boolean;
+  decant10mlEnabled?: boolean;
+  decant30mlEnabled?: boolean;
   decants5ml?: number;
   decant5mlPrice?: number;
   decants10ml?: number;
@@ -63,6 +66,9 @@ export interface InventoryItem {
 
   // Decants
   hasDecants?: boolean;
+  decant5mlEnabled?: boolean;
+  decant10mlEnabled?: boolean;
+  decant30mlEnabled?: boolean;
   decants5ml?: number;
   decant5mlPrice?: number;
   decants10ml?: number;

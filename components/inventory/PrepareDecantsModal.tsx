@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { InventoryItem } from '../../types';
 import { Droplet, X } from 'lucide-react';
+import { getDecantConfig } from '../../utils/decants';
 
 interface PrepareDecantsModalProps {
   isOpen: boolean;
@@ -17,7 +18,12 @@ export default function PrepareDecantsModal({ isOpen, onClose, product, onConfir
 
   if (!isOpen || !product) return null;
 
-  const totalMlNeeded = (Number(d5 || 0) * 5) + (Number(d10 || 0) * 10) + (Number(d30 || 0) * 30);
+  const decantCfg = getDecantConfig(product);
+  const safeD5 = decantCfg.enabled5ml ? Number(d5 || 0) : 0;
+  const safeD10 = decantCfg.enabled10ml ? Number(d10 || 0) : 0;
+  const safeD30 = decantCfg.enabled30ml ? Number(d30 || 0) : 0;
+
+  const totalMlNeeded = (safeD5 * 5) + (safeD10 * 10) + (safeD30 * 30);
   const currentOpenedMl = product.openedBottleMl || 0;
 
   // Try to parse capacity (e.g. "100ml" or "100 ml" -> 100)
@@ -39,10 +45,10 @@ export default function PrepareDecantsModal({ isOpen, onClose, product, onConfir
 
   const handleConfirm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!d5 && !d10 && !d30) return;
+    if (!safeD5 && !safeD10 && !safeD30) return;
     setIsSubmitting(true);
     try {
-      await onConfirm(Number(d5 || 0), Number(d10 || 0), Number(d30 || 0));
+      await onConfirm(safeD5, safeD10, safeD30);
       onClose();
       setD5(''); setD10(''); setD30('');
     } catch (error) {
@@ -85,36 +91,45 @@ export default function PrepareDecantsModal({ isOpen, onClose, product, onConfir
             <label className="block text-sm font-medium text-gray-700 mb-2">¿Cuántos decants vas a preparar ahora?</label>
             <div className="grid grid-cols-3 gap-3">
               <div>
-                <label className="block text-xs text-gray-500 mb-1">Decants 5ml</label>
+                <label className="block text-xs text-gray-500 mb-1">
+                  Decants 5ml {!decantCfg.enabled5ml && <span className="text-[10px] text-gray-400">(Off)</span>}
+                </label>
                 <input
                   type="number"
                   min="0"
-                  value={d5}
+                  disabled={!decantCfg.enabled5ml}
+                  value={decantCfg.enabled5ml ? d5 : ''}
                   onChange={(e) => setD5(e.target.value === '' ? '' : Number(e.target.value))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-teal-500 focus:border-teal-500"
-                  placeholder="0"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-teal-500 focus:border-teal-500 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed"
+                  placeholder={decantCfg.enabled5ml ? '0' : 'Inactivo'}
                 />
               </div>
               <div>
-                <label className="block text-xs text-gray-500 mb-1">Decants 10ml</label>
+                <label className="block text-xs text-gray-500 mb-1">
+                  Decants 10ml {!decantCfg.enabled10ml && <span className="text-[10px] text-gray-400">(Off)</span>}
+                </label>
                 <input
                   type="number"
                   min="0"
-                  value={d10}
+                  disabled={!decantCfg.enabled10ml}
+                  value={decantCfg.enabled10ml ? d10 : ''}
                   onChange={(e) => setD10(e.target.value === '' ? '' : Number(e.target.value))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-teal-500 focus:border-teal-500"
-                  placeholder="0"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-teal-500 focus:border-teal-500 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed"
+                  placeholder={decantCfg.enabled10ml ? '0' : 'Inactivo'}
                 />
               </div>
               <div>
-                <label className="block text-xs text-gray-500 mb-1">Decants 30ml</label>
+                <label className="block text-xs text-gray-500 mb-1">
+                  Decants 30ml {!decantCfg.enabled30ml && <span className="text-[10px] text-gray-400">(Off)</span>}
+                </label>
                 <input
                   type="number"
                   min="0"
-                  value={d30}
+                  disabled={!decantCfg.enabled30ml}
+                  value={decantCfg.enabled30ml ? d30 : ''}
                   onChange={(e) => setD30(e.target.value === '' ? '' : Number(e.target.value))}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-teal-500 focus:border-teal-500"
-                  placeholder="0"
+                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-teal-500 focus:border-teal-500 disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed"
+                  placeholder={decantCfg.enabled30ml ? '0' : 'Inactivo'}
                 />
               </div>
             </div>
