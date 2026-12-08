@@ -17,6 +17,12 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { Product, Store, Transfer, Sale, InventoryItem, User, PublicCatalogItem, KardexLog } from '../types';
+import {
+  DecantSize,
+  getDecantConfig,
+  buildDecantSizeToggleUpdate,
+  buildDecantMigrationPayload
+} from '../utils/decants';
 
 // Helper to get a random ID when not provided
 const generateId = () => doc(collection(db, 'dummy')).id;
@@ -192,8 +198,12 @@ export const prepareDecants = async (
   if (!invSnap.exists()) throw new Error('Producto no encontrado en inventario');
 
   const item = invSnap.data() as InventoryItem;
-  if (item.categoryType !== 'Perfumes' || !item.hasDecants) {
+  const decantCfg = getDecantConfig(item);
+  if (item.categoryType !== 'Perfumes' || !decantCfg.hasAny) {
     throw new Error('El producto no tiene decants habilitados.');
+  }
+  if ((d5 > 0 && !decantCfg.enabled5ml) || (d10 > 0 && !decantCfg.enabled10ml) || (d30 > 0 && !decantCfg.enabled30ml)) {
+    throw new Error('Solo puedes preparar decants en los tamaños habilitados para este perfume.');
   }
 
   const totalMlNeeded = (d5 * 5) + (d10 * 10) + (d30 * 30);
@@ -268,11 +278,142 @@ export const prepareDecants = async (
 
   await batch.commit();
 
-  if (inMemoryInventory[inventoryId]) {
-    inMemoryInventory[inventoryId] = updatedItem;
+  return updatedItem;
+};
+
+export const togglePerfumeDecantSize = async (
+  item: InventoryItem,
+  size: DecantSize,
+  enabled: boolean
+): Promise<InventoryItem> => {
+  const patch = buildDecantSizeToggleUpdate(item, size, enabled);
+  const updatedItem: InventoryItem = {
+    ...item,
+    ...patch,
+  };
+  const sanitizedUpdatedItem = JSON.parse(JSON.stringify(updatedItem));
+  const sanitizedPatch = JSON.parse(JSON.stringify(patch));
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'inventory', item.id), sanitizedUpdatedItem);
+
+  if (item.productId) {
+    const prodRef = doc(db, 'products', item.productId);
+    const prodSnap = await getDoc(prodRef);
+    if (prodSnap.exists()) {
+      batch.update(prodRef, sanitizedPatch);
+    }
   }
 
-  return updatedItem;
+  await batch.commit();
+
+  return sanitizedUpdatedItem;
+};
+
+export const migrateAllPerfumesDecants = async (): Promise<{
+  updatedCount: number;
+  activeDecantsCount: number;
+  updatedItems: InventoryItem[];
+}> => {
+  const qPerfumes = query(collection(db, 'inventory'), where('categoryType', '==', 'Perfumes'));
+  const snap = await getDocs(qPerfumes);
+
+  const perfumes = snap.docs.map(d => ({ ...d.data(), id: d.id } as InventoryItem));
+  const updatedItems: InventoryItem[] = [];
+  let activeDecantsCount = 0;
+
+  // Keep batches well below Firestore's 500-op limit (up to 2 ops per item: inventory + products)
+  const chunkSize = 150;
+  for (let i = 0; i < perfumes.length; i += chunkSize) {
+    const chunk = perfumes.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+
+    for (const item of chunk) {
+      const patch = buildDecantMigrationPayload(item);
+      const updatedItem: InventoryItem = {
+        ...item,
+        ...patch,
+      };
+      const sanitizedItem = JSON.parse(JSON.stringify(updatedItem));
+      const sanitizedPatch = JSON.parse(JSON.stringify(patch));
+
+      if (updatedItem.hasDecants) {
+        activeDecantsCount++;
+      }
+
+      batch.set(doc(db, 'inventory', item.id), sanitizedItem);
+
+      if (item.productId) {
+        const prodRef = doc(db, 'products', item.productId);
+        const prodSnap = await getDoc(prodRef);
+        if (prodSnap.exists()) {
+          batch.update(prodRef, sanitizedPatch);
+        }
+      }
+
+      updatedItems.push(sanitizedItem);
+    }
+
+    await batch.commit();
+  }
+
+  return {
+    updatedCount: updatedItems.length,
+    activeDecantsCount,
+    updatedItems,
+  };
+};
+
+export const bulkToggleActiveDecantsSize = async (
+  size: DecantSize,
+  enabled: boolean
+): Promise<{
+  updatedCount: number;
+  updatedItems: InventoryItem[];
+}> => {
+  const qPerfumes = query(collection(db, 'inventory'), where('categoryType', '==', 'Perfumes'));
+  const snap = await getDocs(qPerfumes);
+
+  const activePerfumes = snap.docs
+    .map(d => ({ ...d.data(), id: d.id } as InventoryItem))
+    .filter(item => getDecantConfig(item).hasAny);
+
+  const updatedItems: InventoryItem[] = [];
+  const chunkSize = 150;
+
+  for (let i = 0; i < activePerfumes.length; i += chunkSize) {
+    const chunk = activePerfumes.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+
+    for (const item of chunk) {
+      const patch = buildDecantSizeToggleUpdate(item, size, enabled);
+      const updatedItem: InventoryItem = {
+        ...item,
+        ...patch,
+      };
+      const sanitizedItem = JSON.parse(JSON.stringify(updatedItem));
+      const sanitizedPatch = JSON.parse(JSON.stringify(patch));
+
+      batch.set(doc(db, 'inventory', item.id), sanitizedItem);
+
+      if (item.productId) {
+        const prodRef = doc(db, 'products', item.productId);
+        const prodSnap = await getDoc(prodRef);
+        if (prodSnap.exists()) {
+          batch.update(prodRef, sanitizedPatch);
+        }
+      }
+
+      updatedItems.push(sanitizedItem);
+    }
+
+    await batch.commit();
+  }
+
+  return {
+    updatedCount: updatedItems.length,
+    updatedItems,
+  };
 };
 
 export const adjustProductStock = async (
@@ -373,6 +514,9 @@ export const addProduct = async (product: Omit<Product, 'id'>): Promise<Product>
     wholesalePrice: newProductWithId.wholesalePrice,
     sellingPrice: newProductWithId.sellingPrice,
     hasDecants: newProductWithId.hasDecants,
+    decant5mlEnabled: newProductWithId.decant5mlEnabled,
+    decant10mlEnabled: newProductWithId.decant10mlEnabled,
+    decant30mlEnabled: newProductWithId.decant30mlEnabled,
     decants5ml: newProductWithId.decants5ml,
     decant5mlPrice: newProductWithId.decant5mlPrice,
     decants10ml: newProductWithId.decants10ml,
@@ -453,6 +597,9 @@ export const updateProduct = async (updatedProduct: Product, updatePricesAllStor
       image: updatedProduct.image || inv.image,
       barcode: updatedProduct.barcode || inv.barcode,
       hasDecants: updatedProduct.hasDecants ?? inv.hasDecants,
+      decant5mlEnabled: updatedProduct.decant5mlEnabled ?? inv.decant5mlEnabled,
+      decant10mlEnabled: updatedProduct.decant10mlEnabled ?? inv.decant10mlEnabled,
+      decant30mlEnabled: updatedProduct.decant30mlEnabled ?? inv.decant30mlEnabled,
       decants5ml: updatedProduct.decants5ml ?? inv.decants5ml,
       decant5mlPrice: updatedProduct.decant5mlPrice ?? inv.decant5mlPrice,
       decants10ml: updatedProduct.decants10ml ?? inv.decants10ml,

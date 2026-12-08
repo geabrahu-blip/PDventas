@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { InventoryItem } from '../../types';
 import { X, ShoppingBag, Droplet, DollarSign } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
+import { getDecantConfig } from '../../utils/decants';
 
 interface VariationModalProps {
   product: InventoryItem;
@@ -33,7 +34,8 @@ export default function VariationModal({ product, isOpen, onClose, onAddToCart }
     onAddToCart(product, type, price);
   };
 
-  const hasDecants = product.hasDecants;
+  const decantCfg = getDecantConfig(product);
+  const hasDecants = decantCfg.hasAny;
   const hasOpenedBottle = (product.openedBottleMl || 0) > 0;
 
   return (
@@ -76,21 +78,25 @@ export default function VariationModal({ product, isOpen, onClose, onAddToCart }
                 <Droplet className="w-4 h-4 text-purple-500" /> Venta de Decants
               </h3>
 
-              {['5ml', '10ml', '30ml'].map((size) => {
+              {(['5ml', '10ml', '30ml'] as const).map((size) => {
+                let isEnabled = false;
                 let stock = 0;
                 let price = 0;
                 if (size === '5ml') {
+                  isEnabled = decantCfg.enabled5ml;
                   stock = product.decants5ml || 0;
                   price = product.decant5mlPrice || 0;
                 } else if (size === '10ml') {
+                  isEnabled = decantCfg.enabled10ml;
                   stock = product.decants10ml || 0;
                   price = product.decant10mlPrice || 0;
                 } else if (size === '30ml') {
+                  isEnabled = decantCfg.enabled30ml;
                   stock = product.decants30ml || 0;
                   price = product.decant30mlPrice || 0;
                 }
 
-                if (price === 0) return null;
+                if (!isEnabled || price === 0) return null;
                 const outOfStock = stock < 1;
 
                 return (

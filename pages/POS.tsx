@@ -11,6 +11,7 @@ import { Search, ShoppingCart, Plus, Minus, CreditCard, Banknote, Sparkles, Tras
 import { printReceipt } from '../utils/printReceipt';
 import { ProductCard } from '../components/ProductCard';
 import VariationModal from '../components/pos/VariationModal';
+import { getDecantConfig } from '../utils/decants';
 
 interface CartItem {
   product: InventoryItem;
@@ -213,7 +214,7 @@ const POS = () => {
 
   // Cart operations
   const addToCart = useCallback((product: InventoryItem) => {
-    if (product.categoryType === 'Perfumes' && (product.hasDecants || (product.openedBottleMl && product.openedBottleMl > 0))) {
+    if (product.categoryType === 'Perfumes' && (getDecantConfig(product).hasAny || (product.openedBottleMl && product.openedBottleMl > 0))) {
       setSelectedVariationProduct(product);
       setVariationModalOpen(true);
       return;
