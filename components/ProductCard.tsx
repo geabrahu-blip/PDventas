@@ -1,6 +1,7 @@
 import React, { memo } from 'react';
 import { Package } from 'lucide-react';
 import { InventoryItem } from '../types';
+import { getEffectiveOriginalPrice } from '../utils/pricing';
 
 interface ProductCardProps {
   product: InventoryItem;
@@ -12,7 +13,8 @@ export const ProductCard = memo(({ product, cartQuantity, onAddToCart }: Product
   const availableStock = product.units - cartQuantity;
   const isOutOfStockForCart = availableStock <= 0;
   const isLowStock = product.units > 0 && product.units <= 2;
-  const hasDiscount = product.originalPrice && product.originalPrice > product.sellingPrice;
+  const effectiveOriginalPrice = getEffectiveOriginalPrice(product.sellingPrice, product.originalPrice);
+  const hasDiscount = Boolean(effectiveOriginalPrice && effectiveOriginalPrice > product.sellingPrice);
 
   return (
     <div
@@ -69,7 +71,7 @@ export const ProductCard = memo(({ product, cartQuantity, onAddToCart }: Product
           <div className="flex flex-col">
             {hasDiscount && (
               <span className="text-xs text-red-500 line-through font-semibold mb-0.5">
-                Bs. {product.originalPrice}
+                Bs. {effectiveOriginalPrice}
               </span>
             )}
             <span className="text-base font-semibold text-slate-900 leading-none">

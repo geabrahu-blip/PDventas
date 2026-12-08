@@ -1,3 +1,30 @@
+export const AUTO_ORIGINAL_PRICE_MARKUP = 1.13;
+
+/**
+ * Returns the effective "precio antes" (original price) for frontend display without mutating stored data.
+ * - Preserves any manually configured positive originalPrice.
+ * - When originalPrice is empty, null, undefined, or <= 0, calculates sellingPrice * 1.13
+ *   rounded cleanly to the nearest integer (Math.round) to match integer Bs. store pricing.
+ */
+export const getEffectiveOriginalPrice = (
+  sellingPrice?: number | null,
+  originalPrice?: number | string | null
+): number | undefined => {
+  if (originalPrice !== null && originalPrice !== undefined && originalPrice !== '') {
+    const manualOriginal = Number(originalPrice);
+    if (!Number.isNaN(manualOriginal) && manualOriginal > 0) {
+      return manualOriginal;
+    }
+  }
+
+  const currentPrice = Number(sellingPrice);
+  if (!sellingPrice || Number.isNaN(currentPrice) || currentPrice <= 0) {
+    return undefined;
+  }
+
+  return Math.round(Number((currentPrice * AUTO_ORIGINAL_PRICE_MARKUP).toFixed(6)));
+};
+
 export const calculateDecantPrices = (retailPrice: number) => {
   // 5ml: <= 450 -> 40. Increment by 5 for every 100 above 450.
   let price5ml = 40;
