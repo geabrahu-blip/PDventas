@@ -1,18 +1,47 @@
 import ProductForm from "../components/ProductForm";
-import React, { useState, useEffect, useCallback } from 'react';
+import BulkDecantsModal from '../components/inventory/BulkDecantsModal';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { TableVirtuoso, Virtuoso } from 'react-virtuoso';
 import { InventoryItem } from '../types';
-import { updateInventoryItem, deleteInventoryItem, syncAllToPublicCatalog, addProduct, adjustProductStock } from '../services/db';
-import { Package, Search, Trash2, Edit3, Plus, RefreshCw, Box, Loader2, Droplet, Barcode as BarcodeIcon, X } from 'lucide-react';
+import {
+  updateInventoryItem,
+  deleteInventoryItem,
+  syncAllToPublicCatalog,
+  addProduct,
+  adjustProductStock,
+  migrateAllPerfumesDecants,
+  bulkToggleActiveDecantsSize,
+} from '../services/db';
+import {
+  DecantSize,
+  getDecantConfig,
+  isDecantSizeEnabled,
+  comparePerfumesByDecants,
+} from '../utils/decants';
+import { calculateDecantPrices } from '../utils/pricing';
+import {
+  Package,
+  Search,
+  Trash2,
+  Edit3,
+  Plus,
+  RefreshCw,
+  Box,
+  Loader2,
+  Droplet,
+  Barcode as BarcodeIcon,
+  Settings,
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react';
 import Barcode from 'react-barcode';
 import { useAuth } from '../context/AuthContext';
 import { useInventory } from '../context/InventoryContext';
 import { useToast } from '../context/ToastContext';
 import ConfirmModal from '../components/ConfirmModal';
 import { CatalogSettingsModal } from '../components/CatalogSettingsModal';
-import { Settings } from 'lucide-react';
-import { calculateDecantPrices, isDecantSizeEnabled, DecantSize } from '../utils/pricing';
-
 interface InlineDecantsControlProps {
   product: InventoryItem;
   isAdmin: boolean;
@@ -34,6 +63,8 @@ const InlineDecantsControl = ({ product, isAdmin, onUpdate }: InlineDecantsContr
   }, [product.decants5ml, product.decants10ml, product.decants30ml]);
 
   if (product.categoryType !== 'Perfumes') return null;
+
+  const cfg = getDecantConfig(product);
 
   const persistUpdate = async (patch: Partial<InventoryItem>) => {
     setIsSaving(true);
@@ -70,9 +101,9 @@ const InlineDecantsControl = ({ product, isAdmin, onUpdate }: InlineDecantsContr
 
   const handleToggleSize = (size: DecantSize) => {
     const defaults = calculateDecantPrices(product.sellingPrice || 0);
-    const next5 = size === '5ml' ? !isDecantSizeEnabled(product, '5ml') : isDecantSizeEnabled(product, '5ml');
-    const next10 = size === '10ml' ? !isDecantSizeEnabled(product, '10ml') : isDecantSizeEnabled(product, '10ml');
-    const next30 = size === '30ml' ? !isDecantSizeEnabled(product, '30ml') : isDecantSizeEnabled(product, '30ml');
+    const next5 = size === '5ml' ? !cfg.enabled5ml : cfg.enabled5ml;
+    const next10 = size === '10ml' ? !cfg.enabled10ml : cfg.enabled10ml;
+    const next30 = size === '30ml' ? !cfg.enabled30ml : cfg.enabled30ml;
     const anyEnabled = next5 || next10 || next30;
 
     persistUpdate({
@@ -103,7 +134,7 @@ const InlineDecantsControl = ({ product, isAdmin, onUpdate }: InlineDecantsContr
     }
   };
 
-  if (!product.hasDecants) {
+  if (!cfg.hasAny) {
     if (!isAdmin) return null;
     return (
       <div className="mt-1.5">
@@ -205,10 +236,19 @@ const InlineDecantsControl = ({ product, isAdmin, onUpdate }: InlineDecantsContr
 const Inventory = () => {
   const { isAdmin } = useAuth();
   const { showToast } = useToast();
-  const { inventory: allProducts, isLoading, updateLocalInventoryItem, removeLocalInventoryItem, refreshInventory } = useInventory();
+  const {
+    inventory: allProducts,
+    isLoading,
+    updateLocalInventoryItem,
+    updateMultipleLocalInventoryItems,
+    removeLocalInventoryItem,
+    refreshInventory,
+  } = useInventory();
 
   const [isSyncing, setIsSyncing] = useState(false);
   const [inputValue, setInputValue] = useState('');
+  const [activeTab, setActiveTab] = useState<'all' | 'perfumes' | 'decants'>('all');
+  const [decantsSortOrder, setDecantsSortOrder] = useState<'desc' | 'asc'>('desc');
 
   // Edit State
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -220,6 +260,7 @@ const Inventory = () => {
   const [itemToDelete, setItemToDelete] = useState<string | null>(null);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
   const [isCatalogSettingsOpen, setIsCatalogSettingsOpen] = useState(false);
+  const [isBulkDecantsOpen, setIsBulkDecantsOpen] = useState(false);
 
   // Adjust Stock State
   const [isAdjustModalOpen, setIsAdjustModalOpen] = useState(false);
@@ -233,9 +274,89 @@ const Inventory = () => {
 
 
   // Sort products alphabetically (since they come from Context which might not guarantee sorting)
-  const sortedProducts = React.useMemo(() => {
-    return [...allProducts].sort((a, b) => a.name.localeCompare(b.name));
+  const sortedProducts = useMemo(() => {
+    return [...(allProducts || [])].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   }, [allProducts]);
+
+  const tabCounts = useMemo(() => {
+    const items = allProducts || [];
+    let perfumes = 0;
+    let decants = 0;
+    let pendingMigration = 0;
+
+    for (const p of items) {
+      if (p.categoryType === 'Perfumes') {
+        perfumes++;
+        const cfg = getDecantConfig(p);
+        if (cfg.hasAny) decants++;
+        if (cfg.needsMigration) pendingMigration++;
+      }
+    }
+
+    return {
+      all: items.length,
+      perfumes,
+      decants,
+      pendingMigration,
+    };
+  }, [allProducts]);
+
+  const safeToLower = (val: any) => (val ? String(val).toLowerCase() : '');
+  const searchLower = safeToLower(inputValue);
+
+  // Filter products synchronously based on active tab, search query, and sort order
+  const filteredProducts = useMemo(() => {
+    const base = sortedProducts.filter(p => {
+      if (activeTab === 'perfumes' && p.categoryType !== 'Perfumes') return false;
+      if (activeTab === 'decants') {
+        if (p.categoryType !== 'Perfumes' || !getDecantConfig(p).hasAny) return false;
+      }
+
+      if (!searchLower) return true;
+      return (
+        safeToLower(p.name).includes(searchLower) ||
+        safeToLower(p.barcode).includes(searchLower) ||
+        safeToLower(p.brand).includes(searchLower) ||
+        safeToLower((p as any).categoryType).includes(searchLower)
+      );
+    });
+
+    if (activeTab === 'decants') {
+      return [...base].sort((a, b) => comparePerfumesByDecants(a, b, decantsSortOrder));
+    }
+
+    return base;
+  }, [sortedProducts, activeTab, searchLower, decantsSortOrder]);
+
+  const handleMigrateAllPerfumes = async () => {
+    try {
+      const result = await migrateAllPerfumesDecants();
+      updateMultipleLocalInventoryItems(result.updatedItems);
+      showToast(
+        `Migración completada: ${result.updatedCount} perfumes actualizados (${result.activeDecantsCount} con decants activos).`,
+        'success'
+      );
+    } catch (error: any) {
+      console.error('Error migrating perfumes decants:', error);
+      showToast(error.message || 'Error al migrar los perfumes en Firestore.', 'error');
+      throw error;
+    }
+  };
+
+  const handleBulkToggleSize = async (size: DecantSize, enabled: boolean) => {
+    try {
+      const result = await bulkToggleActiveDecantsSize(size, enabled);
+      updateMultipleLocalInventoryItems(result.updatedItems);
+      showToast(
+        `Se ${enabled ? 'habilitó' : 'deshabilitó'} ${size} en ${result.updatedCount} perfumes con decants activos.`,
+        'success'
+      );
+    } catch (error: any) {
+      console.error('Error in bulk decant toggle:', error);
+      showToast(error.message || 'Error al aplicar el cambio masivo.', 'error');
+      throw error;
+    }
+  };
 
   const refreshInventoryLocal = () => refreshInventory();
 
@@ -375,17 +496,6 @@ const Inventory = () => {
     );
   }
 
-  const safeToLower = (val: any) => (val ? String(val).toLowerCase() : '');
-  const searchLower = safeToLower(inputValue);
-
-  // Filter products synchronously based on inputValue
-  const filteredProducts = sortedProducts.filter(p =>
-    safeToLower(p.name).includes(searchLower) ||
-    safeToLower(p.barcode).includes(searchLower) ||
-    safeToLower(p.brand).includes(searchLower) ||
-    safeToLower((p as any).categoryType).includes(searchLower)
-  );
-
   return (
     <div className="space-y-6">
       <ConfirmModal
@@ -418,6 +528,19 @@ const Inventory = () => {
         <div className="flex flex-col sm:flex-row flex-wrap gap-2 sm:justify-end w-full sm:w-auto">
           {isAdmin && (
             <>
+              <button
+                onClick={() => setIsBulkDecantsOpen(true)}
+                className="bg-purple-600 text-white px-4 py-2 rounded-md hover:bg-purple-700 flex items-center justify-center gap-2 w-full sm:w-auto transition-colors relative"
+                title="Migración global y gestión masiva de decants (5ml, 10ml, 30ml)"
+              >
+                <SlidersHorizontal className="w-5 h-5" />
+                Gestión Decants
+                {tabCounts.pendingMigration > 0 && (
+                  <span className="ml-1 px-1.5 py-0.5 text-[10px] font-bold rounded-full bg-amber-400 text-amber-950">
+                    {tabCounts.pendingMigration}
+                  </span>
+                )}
+              </button>
               <button
                 onClick={() => setIsCatalogSettingsOpen(true)}
                 className="bg-indigo-600 text-white px-4 py-2 rounded-md hover:bg-indigo-700 flex items-center justify-center gap-2 w-full sm:w-auto transition-colors"
@@ -476,29 +599,120 @@ const Inventory = () => {
         </div>
       )}
 
-      <div className="bg-white p-4 rounded-lg shadow flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center">
-        <div className="relative w-full sm:max-w-md">
-          {isLoading ? (
-            <Loader2 className="absolute left-3 top-1/2 -translate-y-1/2 text-teal-500 w-5 h-5 animate-spin" />
-          ) : (
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 w-5 h-5" />
+      <div className="bg-white p-4 rounded-lg shadow space-y-4">
+        {/* View Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 pb-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('all')}
+              className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 ${
+                activeTab === 'all'
+                  ? 'bg-teal-600 text-white shadow-sm'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
+            >
+              Todos
+              <span className={`text-xs px-1.5 py-0.5 rounded-full ${activeTab === 'all' ? 'bg-white/20 text-white' : 'bg-white text-gray-600'}`}>
+                {tabCounts.all}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('perfumes')}
+              className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 ${
+                activeTab === 'perfumes'
+                  ? 'bg-teal-600 text-white shadow-sm'
+                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+              }`}
+            >
+              Perfumes
+              <span className={`text-xs px-1.5 py-0.5 rounded-full ${activeTab === 'perfumes' ? 'bg-white/20 text-white' : 'bg-white text-gray-600'}`}>
+                {tabCounts.perfumes}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('decants')}
+              className={`px-3.5 py-1.5 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 ${
+                activeTab === 'decants'
+                  ? 'bg-purple-600 text-white shadow-sm'
+                  : 'bg-purple-50 text-purple-700 hover:bg-purple-100 border border-purple-200'
+              }`}
+            >
+              <Droplet className="w-4 h-4" />
+              Solo Perfumes con Decants
+              <span className={`text-xs px-1.5 py-0.5 rounded-full ${activeTab === 'decants' ? 'bg-white/20 text-white' : 'bg-white text-purple-700'}`}>
+                {tabCounts.decants}
+              </span>
+            </button>
+          </div>
+
+          {activeTab === 'decants' && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-medium text-gray-500">Ordenar por decants:</span>
+              <div className="inline-flex rounded-lg border border-purple-200 bg-purple-50/50 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setDecantsSortOrder('desc')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                    decantsSortOrder === 'desc'
+                      ? 'bg-purple-600 text-white shadow-xs'
+                      : 'text-purple-700 hover:bg-purple-100'
+                  }`}
+                >
+                  <ArrowDownWideNarrow className="w-3.5 h-3.5" />
+                  Mayor a menor
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDecantsSortOrder('asc')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                    decantsSortOrder === 'asc'
+                      ? 'bg-purple-600 text-white shadow-xs'
+                      : 'text-purple-700 hover:bg-purple-100'
+                  }`}
+                >
+                  <ArrowUpNarrowWide className="w-3.5 h-3.5" />
+                  Menor a mayor
+                </button>
+              </div>
+            </div>
           )}
-          <input
-            type="text"
-            placeholder="Buscar por código, nombre, marca..."
-            value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            onKeyDown={(e) => {
-              // Si el usuario presiona Enter (ej. al escanear un código de barras)
-              // ya tenemos el filtro en tiempo real, pero podríamos forzar el blur
-              // para cerrar el teclado en móviles, o no hacer nada pues el filtro
-              // ya actúa sobre `filteredProducts`.
-              if (e.key === 'Enter') {
-                e.currentTarget.blur();
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center">
+          <div className="relative w-full sm:max-w-md">
+            {isLoading ? (
+              <Loader2 className="absolute left-3 top-1/2 -translate-y-1/2 text-teal-500 w-5 h-5 animate-spin" />
+            ) : (
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 w-5 h-5" />
+            )}
+            <input
+              type="text"
+              placeholder={
+                activeTab === 'decants'
+                  ? 'Buscar en perfumes con decants...'
+                  : activeTab === 'perfumes'
+                    ? 'Buscar perfumes por nombre, marca o código...'
+                    : 'Buscar por código, nombre, marca...'
               }
-            }}
-            className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-md focus:ring-teal-500 focus:border-teal-500"
-          />
+              value={inputValue}
+              onChange={(e) => setInputValue(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                }
+              }}
+              className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-md focus:ring-teal-500 focus:border-teal-500"
+            />
+          </div>
+          {activeTab === 'decants' && (
+            <p className="text-xs text-gray-500">
+              Mostrando <strong>{filteredProducts.length}</strong> perfumes ordenados de{' '}
+              <strong>{decantsSortOrder === 'desc' ? 'mayor a menor' : 'menor a mayor'}</strong> stock de decants (desempate por tamaños activos y stock del perfume).
+            </p>
+          )}
         </div>
       </div>
 
@@ -724,6 +938,13 @@ const Inventory = () => {
         )}
       </div>
 
+      <BulkDecantsModal
+        isOpen={isBulkDecantsOpen}
+        onClose={() => setIsBulkDecantsOpen(false)}
+        products={allProducts}
+        onMigrateAll={handleMigrateAllPerfumes}
+        onBulkToggleSize={handleBulkToggleSize}
+      />
       {/* Adjust Stock Modal */}
       {isAdjustModalOpen && selectedAdjustItem && (() => {
         const currentStockForSelected =

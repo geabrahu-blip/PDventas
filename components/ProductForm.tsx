@@ -5,10 +5,10 @@ import imageCompression from 'browser-image-compression';
 import { useToast } from '../context/ToastContext';
 import { useInventory } from '../context/InventoryContext';
 import { useAuth } from '../context/AuthContext';
-import { searchInventoryItems } from '../services/db';
+import { getDecantConfig } from '../utils/decants';
+import { calculateDecantPrices } from '../utils/pricing';
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { storage } from '../services/firebase';
-import { isDecantSizeEnabled } from '../utils/pricing';
 
 interface ProductFormProps {
   onAdd: (product: Omit<Product, 'id'>) => void;
@@ -47,34 +47,38 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
   const [decants30ml, setDecants30ml] = useState<number | ''>('');
   const [decant30mlPrice, setDecant30mlPrice] = useState<number | ''>('');
 
+  const hasAnyDecantEnabled = hasDecants && (decant5mlEnabled || decant10mlEnabled || decant30mlEnabled);
+
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Autocomplete State
   const { inventory } = useInventory();
   const [showProductSearch, setShowProductSearch] = useState(false);
 
-  // Auto-calculate decant prices
+  // Auto-calculate decant prices for enabled sizes when price is empty
   useEffect(() => {
-    if (categoryType !== 'Perfumes' || !hasDecants || sellingPrice === '') return;
+    if (categoryType !== 'Perfumes' || !hasAnyDecantEnabled || sellingPrice === '') return;
 
     const basePrice = Number(sellingPrice);
-    if (isNaN(basePrice)) return;
+    if (isNaN(basePrice) || basePrice <= 0) return;
 
-    let p5 = 40;
-    if (basePrice > 450) {
-      // For every 100 above 450, add 5
-      const difference = basePrice - 450;
-      const steps = Math.ceil(difference / 100);
-      p5 += steps * 5;
-    }
-    const p10 = p5 * 2 - 5;
-    const p30 = p10 * 3 - 5;
+    const prices = calculateDecantPrices(basePrice);
 
     // Only set if they are empty so we don't overwrite manual edits
-    if (decant5mlPrice === '') setDecant5mlPrice(p5);
-    if (decant10mlPrice === '') setDecant10mlPrice(p10);
-    if (decant30mlPrice === '') setDecant30mlPrice(p30);
-  }, [categoryType, hasDecants, sellingPrice, decant5mlPrice, decant10mlPrice, decant30mlPrice]);
+    if (decant5mlEnabled && decant5mlPrice === '') setDecant5mlPrice(prices['5ml']);
+    if (decant10mlEnabled && decant10mlPrice === '') setDecant10mlPrice(prices['10ml']);
+    if (decant30mlEnabled && decant30mlPrice === '') setDecant30mlPrice(prices['30ml']);
+  }, [
+    categoryType,
+    hasAnyDecantEnabled,
+    decant5mlEnabled,
+    decant10mlEnabled,
+    decant30mlEnabled,
+    sellingPrice,
+    decant5mlPrice,
+    decant10mlPrice,
+    decant30mlPrice,
+  ]);
 
   const { existingBrands, globalProducts } = useMemo(() => {
     const items = inventory || [];
@@ -112,15 +116,15 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
     setSellingPrice(p.sellingPrice || '');
 
     // Decants
-    const pHasDecants = Boolean(p.hasDecants);
-    setHasDecants(pHasDecants);
-    setDecant5mlEnabled(isDecantSizeEnabled(p, '5ml'));
+    const decantCfg = getDecantConfig(p);
+    setHasDecants(decantCfg.hasAny);
+    setDecant5mlEnabled(decantCfg.enabled5ml);
+    setDecant10mlEnabled(decantCfg.enabled10ml);
+    setDecant30mlEnabled(decantCfg.enabled30ml);
     setDecants5ml(p.decants5ml ?? '');
     setDecant5mlPrice(p.decant5mlPrice ?? '');
-    setDecant10mlEnabled(isDecantSizeEnabled(p, '10ml'));
     setDecants10ml(p.decants10ml ?? '');
     setDecant10mlPrice(p.decant10mlPrice ?? '');
-    setDecant30mlEnabled(isDecantSizeEnabled(p, '30ml'));
     setDecants30ml(p.decants30ml ?? '');
     setDecant30mlPrice(p.decant30mlPrice ?? '');
 
@@ -148,15 +152,15 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
       setSellingPrice(editingProduct.sellingPrice);
       setOriginalPrice(editingProduct.originalPrice || '');
 
-      const editHasDecants = Boolean(editingProduct.hasDecants);
-      setHasDecants(editHasDecants);
-      setDecant5mlEnabled(isDecantSizeEnabled(editingProduct, '5ml'));
+      const decantCfg = getDecantConfig(editingProduct);
+      setHasDecants(decantCfg.hasAny);
+      setDecant5mlEnabled(decantCfg.enabled5ml);
+      setDecant10mlEnabled(decantCfg.enabled10ml);
+      setDecant30mlEnabled(decantCfg.enabled30ml);
       setDecants5ml(editingProduct.decants5ml ?? '');
       setDecant5mlPrice(editingProduct.decant5mlPrice ?? '');
-      setDecant10mlEnabled(isDecantSizeEnabled(editingProduct, '10ml'));
       setDecants10ml(editingProduct.decants10ml ?? '');
       setDecant10mlPrice(editingProduct.decant10mlPrice ?? '');
-      setDecant30mlEnabled(isDecantSizeEnabled(editingProduct, '30ml'));
       setDecants30ml(editingProduct.decants30ml ?? '');
       setDecant30mlPrice(editingProduct.decant30mlPrice ?? '');
     } else {
@@ -298,23 +302,18 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
         totalPrice,
       };
 
-      if (categoryType === 'Perfumes' && hasDecants) {
-        const anyEnabled = decant5mlEnabled || decant10mlEnabled || decant30mlEnabled;
-        productPayload.hasDecants = anyEnabled;
-        productPayload.decant5mlEnabled = decant5mlEnabled;
-        productPayload.decant10mlEnabled = decant10mlEnabled;
-        productPayload.decant30mlEnabled = decant30mlEnabled;
+      if (categoryType === 'Perfumes') {
+        productPayload.hasDecants = hasAnyDecantEnabled;
+        productPayload.decant5mlEnabled = hasDecants ? decant5mlEnabled : false;
+        productPayload.decant10mlEnabled = hasDecants ? decant10mlEnabled : false;
+        productPayload.decant30mlEnabled = hasDecants ? decant30mlEnabled : false;
+        // Preserve existing stock/price fields so disabling a size never loses prior data
         if (decants5ml !== '') productPayload.decants5ml = Number(decants5ml);
         if (decant5mlPrice !== '') productPayload.decant5mlPrice = Number(decant5mlPrice);
         if (decants10ml !== '') productPayload.decants10ml = Number(decants10ml);
         if (decant10mlPrice !== '') productPayload.decant10mlPrice = Number(decant10mlPrice);
         if (decants30ml !== '') productPayload.decants30ml = Number(decants30ml);
         if (decant30mlPrice !== '') productPayload.decant30mlPrice = Number(decant30mlPrice);
-      } else if (categoryType === 'Perfumes') {
-        productPayload.hasDecants = false;
-        productPayload.decant5mlEnabled = false;
-        productPayload.decant10mlEnabled = false;
-        productPayload.decant30mlEnabled = false;
       }
 
       // We await onAdd here so if there's an error we don't clear the form

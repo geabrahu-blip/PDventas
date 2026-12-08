@@ -17,7 +17,13 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { Product, Store, Transfer, Sale, InventoryItem, User, PublicCatalogItem, KardexLog } from '../types';
-import { isDecantSizeEnabled } from '../utils/pricing';
+import {
+  DecantSize,
+  getDecantConfig,
+  isDecantSizeEnabled,
+  buildDecantSizeToggleUpdate,
+  buildDecantMigrationPayload
+} from '../utils/decants';
 
 // Helper to get a random ID when not provided
 const generateId = () => doc(collection(db, 'dummy')).id;
@@ -176,6 +182,144 @@ export const processPOSSale = async (
   });
 };
 
+export const togglePerfumeDecantSize = async (
+  item: InventoryItem,
+  size: DecantSize,
+  enabled: boolean
+): Promise<InventoryItem> => {
+  const patch = buildDecantSizeToggleUpdate(item, size, enabled);
+  const { openedBottleMl: _legacyOpened, ...cleanItem } = item;
+  const updatedItem: InventoryItem = {
+    ...cleanItem,
+    ...patch,
+  };
+  const sanitizedUpdatedItem = JSON.parse(JSON.stringify(updatedItem));
+  const sanitizedPatch = JSON.parse(JSON.stringify(patch));
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'inventory', item.id), sanitizedUpdatedItem);
+
+  if (item.productId) {
+    const prodRef = doc(db, 'products', item.productId);
+    const prodSnap = await getDoc(prodRef);
+    if (prodSnap.exists()) {
+      batch.update(prodRef, sanitizedPatch);
+    }
+  }
+
+  await batch.commit();
+  await syncToPublicCatalog(sanitizedUpdatedItem);
+
+  return sanitizedUpdatedItem;
+};
+
+export const migrateAllPerfumesDecants = async (): Promise<{
+  updatedCount: number;
+  activeDecantsCount: number;
+  updatedItems: InventoryItem[];
+}> => {
+  const qPerfumes = query(collection(db, 'inventory'), where('categoryType', '==', 'Perfumes'));
+  const snap = await getDocs(qPerfumes);
+
+  const perfumes = snap.docs.map(d => ({ ...d.data(), id: d.id } as InventoryItem));
+  const updatedItems: InventoryItem[] = [];
+  let activeDecantsCount = 0;
+
+  // Keep batches well below Firestore's 500-op limit (up to 2 ops per item: inventory + products)
+  const chunkSize = 150;
+  for (let i = 0; i < perfumes.length; i += chunkSize) {
+    const chunk = perfumes.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+
+    for (const item of chunk) {
+      const patch = buildDecantMigrationPayload(item);
+      const { openedBottleMl: _legacyOpened, ...cleanItem } = item;
+      const updatedItem: InventoryItem = {
+        ...cleanItem,
+        ...patch,
+      };
+      const sanitizedItem = JSON.parse(JSON.stringify(updatedItem));
+      const sanitizedPatch = JSON.parse(JSON.stringify(patch));
+
+      if (updatedItem.hasDecants) {
+        activeDecantsCount++;
+      }
+
+      batch.set(doc(db, 'inventory', item.id), sanitizedItem);
+
+      if (item.productId) {
+        const prodRef = doc(db, 'products', item.productId);
+        const prodSnap = await getDoc(prodRef);
+        if (prodSnap.exists()) {
+          batch.update(prodRef, sanitizedPatch);
+        }
+      }
+
+      updatedItems.push(sanitizedItem);
+    }
+
+    await batch.commit();
+  }
+
+  return {
+    updatedCount: updatedItems.length,
+    activeDecantsCount,
+    updatedItems,
+  };
+};
+
+export const bulkToggleActiveDecantsSize = async (
+  size: DecantSize,
+  enabled: boolean
+): Promise<{
+  updatedCount: number;
+  updatedItems: InventoryItem[];
+}> => {
+  const qPerfumes = query(collection(db, 'inventory'), where('categoryType', '==', 'Perfumes'));
+  const snap = await getDocs(qPerfumes);
+
+  const activePerfumes = snap.docs
+    .map(d => ({ ...d.data(), id: d.id } as InventoryItem))
+    .filter(item => getDecantConfig(item).hasAny);
+
+  const updatedItems: InventoryItem[] = [];
+  const chunkSize = 150;
+
+  for (let i = 0; i < activePerfumes.length; i += chunkSize) {
+    const chunk = activePerfumes.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+
+    for (const item of chunk) {
+      const patch = buildDecantSizeToggleUpdate(item, size, enabled);
+      const { openedBottleMl: _legacyOpened, ...cleanItem } = item;
+      const updatedItem: InventoryItem = {
+        ...cleanItem,
+        ...patch,
+      };
+      const sanitizedItem = JSON.parse(JSON.stringify(updatedItem));
+      const sanitizedPatch = JSON.parse(JSON.stringify(patch));
+
+      batch.set(doc(db, 'inventory', item.id), sanitizedItem);
+
+      if (item.productId) {
+        const prodRef = doc(db, 'products', item.productId);
+        const prodSnap = await getDoc(prodRef);
+        if (prodSnap.exists()) {
+          batch.update(prodRef, sanitizedPatch);
+        }
+      }
+
+      updatedItems.push(sanitizedItem);
+    }
+
+    await batch.commit();
+  }
+
+  return {
+    updatedCount: updatedItems.length,
+    updatedItems,
+  };
+};
 export const adjustProductStock = async (
   productId: string,
   quantityChange: number,
