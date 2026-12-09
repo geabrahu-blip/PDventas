@@ -9,30 +9,15 @@ import {
   Plus,
   Minus,
   ArrowLeft,
-  Menu,
-  Home,
-  ChevronRight,
 } from 'lucide-react';
 import localforage from 'localforage';
 import { getAllPublicInventoryItems, getCatalogConfig } from '../services/db';
 import { normalizeText } from '../utils/textUtils';
-import { getEffectiveOriginalPrice } from '../utils/pricing';
+import { getEffectiveOriginalPrice, getEnabledDecants } from '../utils/pricing';
 import ProductCarousel from '../components/ProductCarousel';
 import { useToast } from '../context/ToastContext';
 
 const WHATSAPP_NUMBER = "59164923445";
-const TABS = [
-  'Todos',
-  'Varón',
-  'Mujer',
-  'Unisex',
-  'Todo tipo de piel',
-  'Piel Grasa',
-  'Piel Seca',
-  'Piel Mixta',
-  'Piel Sensible',
-  'Piel con manchas',
-];
 const MAPS_LINK = "https://maps.app.goo.gl/8PiqjrSL9DDWsgan8?g_st=ac";
 const CATALOG_CACHE_KEY = 'pieldivina_public_catalog_swr_v1';
 const PAGE_SIZE = 24;
@@ -75,26 +60,6 @@ interface CartItem {
   quantity: number;
 }
 
-const matchesTabFilter = (product: any, tab: string): boolean => {
-  if (tab === 'Todos') return true;
-  const genderNorm = normalizeText(product.gender || '');
-  if (tab === 'Varón') {
-    return genderNorm === 'varon' || genderNorm === 'hombre';
-  }
-  if (tab === 'Mujer') {
-    return genderNorm === 'mujer';
-  }
-  if (tab === 'Unisex') {
-    return genderNorm === 'unisex';
-  }
-  const tabNorm = normalizeText(tab);
-  return (
-    genderNorm === tabNorm ||
-    normalizeText(product.category || '') === tabNorm ||
-    normalizeText(product.categoryType || '') === tabNorm
-  );
-};
-
 const Catalog = () => {
   // === ALL HOOKS AT THE TOP (React Rules of Hooks) ===
   const [allProducts, setAllProducts] = useState<any[]>([]);
@@ -103,17 +68,15 @@ const Catalog = () => {
   const [isRevalidating, setIsRevalidating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Navigation / Filter / Search state
+  // Navigation / Search state
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearching, setIsSearching] = useState(false);
-  const [activeTab, setActiveTab] = useState('Todos');
   const [isViewingAllCatalog, setIsViewingAllCatalog] = useState(false);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
-  // Header & Drawer UI state
+  // Header UI state
   const [showSearchDropdown, setShowSearchDropdown] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Product Quick-View Bottom-Sheet / Modal state
@@ -127,7 +90,7 @@ const Catalog = () => {
 
   const { showToast } = useToast();
 
-  const isPureState = !searchQuery && activeTab === 'Todos' && !isViewingAllCatalog;
+  const isPureState = !searchQuery && !isViewingAllCatalog;
 
   // Focus search input when expanded
   useEffect(() => {
@@ -153,10 +116,10 @@ const Catalog = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [selectedProduct]);
 
-  // Reset visible count whenever filter/search changes
+  // Reset visible count whenever search/view changes
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
-  }, [activeTab, searchQuery, isViewingAllCatalog]);
+  }, [searchQuery, isViewingAllCatalog]);
 
   // Stale-While-Revalidate (Option 3B) with localforage + unified Promise.all fetch
   useEffect(() => {
@@ -223,25 +186,20 @@ const Catalog = () => {
     };
   }, []);
 
-  // Dedup + filter logic (instant client-side across all loaded products)
+  // Dedup + search filter logic (instant client-side across all loaded products)
   const dedupedProducts = useMemo(() => {
-    let filtered = allProducts;
-
-    if (activeTab !== 'Todos') {
-      filtered = filtered.filter((p) => matchesTabFilter(p, activeTab));
-    }
-
-    if (isSearching && searchQuery.trim() !== '') {
-      const searchNorm = normalizeText(searchQuery);
-      filtered = filtered.filter((p) => {
-        return (
-          normalizeText(p.name).includes(searchNorm) ||
-          normalizeText(p.brand).includes(searchNorm) ||
-          normalizeText(p.categoryType).includes(searchNorm) ||
-          normalizeText(p.gender).includes(searchNorm)
-        );
-      });
-    }
+    const filtered =
+      isSearching && searchQuery.trim() !== ''
+        ? allProducts.filter((p) => {
+            const searchNorm = normalizeText(searchQuery);
+            return (
+              normalizeText(p.name).includes(searchNorm) ||
+              normalizeText(p.brand).includes(searchNorm) ||
+              normalizeText(p.categoryType).includes(searchNorm) ||
+              normalizeText(p.gender).includes(searchNorm)
+            );
+          })
+        : allProducts;
 
     const seen = new Set<string>();
     const result: any[] = [];
@@ -253,7 +211,7 @@ const Catalog = () => {
       }
     }
     return result;
-  }, [allProducts, activeTab, searchQuery, isSearching]);
+  }, [allProducts, searchQuery, isSearching]);
 
   // Carousel datasets for home pure state
   const carouselData = useMemo(() => {
@@ -263,7 +221,7 @@ const Catalog = () => {
 
     const newArrivals = [...allProducts].reverse().slice(0, 10);
 
-    // Deterministic "popular" order by stock/price spread so carousels don't jump on re-render
+    // Deterministic "popular" order by stock so carousels don't jump on re-render
     const popular = [...allProducts]
       .sort((a, b) => (b.units || 0) - (a.units || 0))
       .slice(0, 10);
@@ -319,18 +277,7 @@ const Catalog = () => {
     setIsSearching(false);
     setShowSearchDropdown(false);
     setIsSearchOpen(false);
-    setActiveTab('Todos');
     setIsViewingAllCatalog(false);
-    setIsMenuOpen(false);
-  };
-
-  const handleSelectCategory = (tab: string) => {
-    setSearchQuery('');
-    setIsSearching(false);
-    setShowSearchDropdown(false);
-    setActiveTab(tab);
-    setIsViewingAllCatalog(tab !== 'Todos');
-    setIsMenuOpen(false);
   };
 
   const addToCart = (product: any, quantityToAdd: number = 1) => {
@@ -423,7 +370,7 @@ const Catalog = () => {
   const visibleGridProducts = dedupedProducts.slice(0, visibleCount);
   const hasMoreGrid = dedupedProducts.length > visibleCount;
 
-  // Derived pricing for Quick-View modal
+  // Derived pricing & decants for Quick-View modal
   const modalOriginalPrice = selectedProduct
     ? getEffectiveOriginalPrice(selectedProduct.sellingPrice, selectedProduct.originalPrice)
     : undefined;
@@ -436,6 +383,9 @@ const Catalog = () => {
           ((modalOriginalPrice - selectedProduct.sellingPrice) / modalOriginalPrice) * 100
         )
       : 0;
+  const modalEnabledDecants = selectedProduct
+    ? getEnabledDecants(selectedProduct).filter((d) => d.price > 0)
+    : [];
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col font-sans relative">
@@ -461,24 +411,12 @@ const Catalog = () => {
         ))}
       </div>
 
-      {/* Compact Single-Row Header with Centered Christmas Logo */}
+      {/* Compact Single-Row Header: Search (left) | Christmas Logo (center) | Location & Cart (right) */}
       <header className="bg-white/95 backdrop-blur-md sticky top-0 z-30 border-b border-gray-100 shadow-[0_2px_12px_rgba(0,0,0,0.04)]">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
           <div className="h-14 sm:h-16 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-            {/* Left: Categories Menu & Search Toggle */}
+            {/* Left: Search Toggle */}
             <div className="flex items-center gap-1 sm:gap-2">
-              <button
-                type="button"
-                onClick={() => setIsMenuOpen(true)}
-                className="relative p-2 rounded-full text-gray-700 hover:text-[#18B5A0] hover:bg-gray-100/80 active:scale-95 transition-all"
-                aria-label="Abrir menú de categorías"
-              >
-                <Menu className="h-5 w-5 sm:h-6 sm:w-6" />
-                {activeTab !== 'Todos' && (
-                  <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-[#18B5A0] ring-2 ring-white" />
-                )}
-              </button>
-
               <button
                 type="button"
                 onClick={() => setIsSearchOpen((prev) => !prev)}
@@ -555,7 +493,7 @@ const Catalog = () => {
                 <input
                   ref={searchInputRef}
                   type="text"
-                  placeholder="Buscar cosméticos, marcas o tipo de piel..."
+                  placeholder="Buscar cosméticos o marcas..."
                   value={searchQuery}
                   onChange={handleSearchChange}
                   onFocus={() => {
@@ -650,11 +588,7 @@ const Catalog = () => {
                 Volver al inicio
               </button>
               <span className="text-xs font-semibold text-gray-500 bg-white px-2.5 py-1 rounded-full border border-gray-200 truncate max-w-[60%]">
-                {searchQuery
-                  ? `Resultados: "${searchQuery}"`
-                  : activeTab === 'Todos'
-                    ? 'Todo el catálogo'
-                    : activeTab}
+                {searchQuery ? `Resultados: "${searchQuery}"` : 'Todo el catálogo'}
               </span>
             </div>
           )}
@@ -717,6 +651,7 @@ const Catalog = () => {
                         hasDiscount && originalPrice
                           ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100)
                           : 0;
+                      const enabledDecants = getEnabledDecants(product).filter((d) => d.price > 0);
 
                       return (
                         <div
@@ -779,6 +714,19 @@ const Catalog = () => {
                               </div>
                             )}
 
+                            {enabledDecants.length > 0 && (
+                              <div className="flex flex-wrap gap-1 mb-1.5">
+                                {enabledDecants.map((decant) => (
+                                  <span
+                                    key={decant.size}
+                                    className="bg-purple-50 border border-purple-100 text-purple-700 text-[8px] sm:text-[9px] px-1.5 py-0.5 rounded-full font-semibold"
+                                  >
+                                    {decant.size} · Bs. {decant.price}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+
                             {/* Price and Quick Add Action */}
                             <div className="mt-auto pt-2 border-t border-gray-100 flex items-end justify-between gap-1.5">
                               <div className="flex flex-col min-w-0">
@@ -828,7 +776,7 @@ const Catalog = () => {
                     No se encontraron productos
                   </h2>
                   <p className="text-gray-500 text-sm">
-                    Prueba ajustando tu búsqueda o categoría.
+                    Prueba ajustando tu búsqueda.
                   </p>
                 </div>
               )}
@@ -908,10 +856,11 @@ const Catalog = () => {
                   </h2>
                 </div>
 
-                {/* Tags */}
+                {/* Tags & Decants */}
                 {(selectedProduct.capacity ||
                   selectedProduct.categoryType ||
-                  selectedProduct.category) && (
+                  selectedProduct.category ||
+                  modalEnabledDecants.length > 0) && (
                   <div className="flex flex-wrap gap-1.5">
                     {selectedProduct.capacity && (
                       <span className="bg-gray-100 text-gray-700 text-xs px-2.5 py-1 rounded-lg font-semibold">
@@ -929,6 +878,14 @@ const Catalog = () => {
                           {selectedProduct.category}
                         </span>
                       )}
+                    {modalEnabledDecants.map((decant) => (
+                      <span
+                        key={decant.size}
+                        className="bg-purple-50 border border-purple-100 text-purple-700 text-xs px-2.5 py-1 rounded-lg font-semibold"
+                      >
+                        Decant {decant.size} · Bs. {decant.price}
+                      </span>
+                    ))}
                   </div>
                 )}
 
@@ -995,124 +952,6 @@ const Catalog = () => {
                     Volver al catálogo
                   </button>
                 </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Categories Drawer (Left Sidebar) */}
-      {isMenuOpen && (
-        <div className="fixed inset-0 z-[60] overflow-hidden">
-          <div
-            className="absolute inset-0 bg-black/50 backdrop-blur-[2px] transition-opacity"
-            onClick={() => setIsMenuOpen(false)}
-          />
-          <div className="fixed inset-y-0 left-0 max-w-xs w-[82vw] sm:w-80 flex">
-            <div className="w-full h-full bg-white shadow-2xl flex flex-col">
-              <div className="px-4 py-3.5 border-b border-gray-100 flex items-center justify-between bg-gray-50/80">
-                <div className="flex items-center gap-2.5">
-                  <div className="h-9 w-9 rounded-xl overflow-hidden bg-[#18B5A0] ring-1 ring-[#18B5A0]/30 shadow-sm flex-shrink-0">
-                    <img
-                      src="/logo-navidad.jpeg"
-                      alt="Piel Divina LG"
-                      className="h-full w-full object-cover"
-                      onError={(e) => {
-                        e.currentTarget.src = '/logo_piel_divina.jpeg';
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <h2 className="text-sm font-extrabold text-gray-900 leading-tight">
-                      Piel Divina LG
-                    </h2>
-                    <p className="text-[10px] font-semibold text-[#18B5A0] uppercase tracking-wider">
-                      Catálogo Navideño
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsMenuOpen(false)}
-                  className="p-1.5 rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-200/60 transition-colors"
-                  aria-label="Cerrar menú"
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              <div className="flex-1 overflow-y-auto p-3 space-y-4">
-                <div className="space-y-1">
-                  <button
-                    type="button"
-                    onClick={handleReturnToHome}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                      isPureState
-                        ? 'bg-[#18B5A0]/10 text-[#0f766e]'
-                        : 'text-gray-700 hover:bg-gray-50'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Home className="h-4 w-4" />
-                      Inicio
-                    </span>
-                    <ChevronRight className="h-4 w-4 opacity-50" />
-                  </button>
-                </div>
-
-                <div>
-                  <p className="px-3 mb-1.5 text-[11px] font-bold uppercase tracking-wider text-gray-400">
-                    Categorías
-                  </p>
-                  <ul className="space-y-0.5">
-                    {TABS.map((tab) => {
-                      const isSelected =
-                        activeTab === tab && (tab !== 'Todos' || isViewingAllCatalog);
-                      return (
-                        <li key={tab}>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (tab === 'Todos') {
-                                setSearchQuery('');
-                                setIsSearching(false);
-                                setActiveTab('Todos');
-                                setIsViewingAllCatalog(true);
-                                setIsMenuOpen(false);
-                              } else {
-                                handleSelectCategory(tab);
-                              }
-                            }}
-                            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium transition-colors ${
-                              isSelected
-                                ? 'bg-[#18B5A0] text-white font-bold shadow-sm'
-                                : 'text-gray-700 hover:bg-gray-50'
-                            }`}
-                          >
-                            <span>{tab === 'Todos' ? 'Ver todo el catálogo' : tab}</span>
-                            <ChevronRight
-                              className={`h-4 w-4 ${isSelected ? 'text-white/80' : 'text-gray-300'}`}
-                            />
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
-              </div>
-
-              <div className="p-3 border-t border-gray-100 bg-gray-50/70">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsMenuOpen(false);
-                    setIsLocationModalOpen(true);
-                  }}
-                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-white border border-gray-200 text-gray-700 hover:border-[#18B5A0] hover:text-[#18B5A0] text-xs font-bold transition-colors shadow-sm"
-                >
-                  <MapPin className="h-4 w-4" />
-                  Ubicación y horarios
-                </button>
               </div>
             </div>
           </div>

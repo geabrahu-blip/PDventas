@@ -17,6 +17,13 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { Product, Store, Transfer, Sale, InventoryItem, User, PublicCatalogItem, KardexLog } from '../types';
+import {
+  DecantSize,
+  getDecantConfig,
+  isDecantSizeEnabled,
+  buildDecantSizeToggleUpdate,
+  buildDecantMigrationPayload
+} from '../utils/decants';
 
 // Helper to get a random ID when not provided
 const generateId = () => doc(collection(db, 'dummy')).id;
@@ -94,10 +101,6 @@ export const processPOSSale = async (
 
       if (!item.variationType || item.variationType === 'sealed') {
         available = invData.units || 0;
-      } else if (item.variationType === 'opened') {
-        // Technically opened bottles are sold entirely, ignoring quantity. But let's check correctly
-        available = (invData.openedBottleMl && invData.openedBottleMl > 0) ? 1 : 0;
-        fieldToUpdate = 'openedBottleMl';
       } else if (item.variationType === '5ml') {
         available = invData.decants5ml || 0;
         fieldToUpdate = 'decants5ml';
@@ -113,8 +116,7 @@ export const processPOSSale = async (
         throw new Error(`Stock insuficiente para ${item.name}. Disponible: ${available}`);
       }
 
-      let newValue = available - item.quantity;
-      if (item.variationType === 'opened') newValue = 0; // Remate sells all remaining ml
+      const newValue = available - item.quantity;
 
       inventoryDocs.push({
         ref: inventoryRef,
@@ -133,7 +135,6 @@ export const processPOSSale = async (
       let logReason = 'Venta POS';
       if (docData.item.variationType && docData.item.variationType !== 'sealed') {
         logReason = `Venta POS (Decant ${docData.item.variationType})`;
-        if (docData.item.variationType === 'opened') logReason = 'Venta POS (Remate botella abierta)';
       }
 
       const kardexRef = doc(db, 'kardex_logs', generateId());
@@ -181,105 +182,150 @@ export const processPOSSale = async (
   });
 };
 
-export const prepareDecants = async (
-  inventoryId: string,
-  d5: number,
-  d10: number,
-  d30: number
+export const togglePerfumeDecantSize = async (
+  item: InventoryItem,
+  size: DecantSize,
+  enabled: boolean
 ): Promise<InventoryItem> => {
-  const invRef = doc(db, 'inventory', inventoryId);
-  const invSnap = await getDoc(invRef);
-  if (!invSnap.exists()) throw new Error('Producto no encontrado en inventario');
-
-  const item = invSnap.data() as InventoryItem;
-  if (item.categoryType !== 'Perfumes' || !item.hasDecants) {
-    throw new Error('El producto no tiene decants habilitados.');
-  }
-
-  const totalMlNeeded = (d5 * 5) + (d10 * 10) + (d30 * 30);
-  let currentOpenedMl = item.openedBottleMl || 0;
-  let bottlesToOpen = 0;
-
-  const capacityMatch = item.capacity?.match(/\d+/);
-  const bottleCapacity = capacityMatch ? parseInt(capacityMatch[0], 10) : 0;
-
-  if (totalMlNeeded > currentOpenedMl) {
-    if (bottleCapacity <= 0) {
-      throw new Error('Capacidad del perfume inválida. No se puede calcular cuántas botellas abrir.');
-    }
-    const deficit = totalMlNeeded - currentOpenedMl;
-    bottlesToOpen = Math.ceil(deficit / bottleCapacity);
-
-    if (item.units < bottlesToOpen) {
-      throw new Error(`Stock insuficiente. Necesitas abrir ${bottlesToOpen} botellas selladas, pero solo tienes ${item.units}.`);
-    }
-  }
-
-  // Calculate new state
-  const newUnits = item.units - bottlesToOpen;
-  const newOpenedMl = (currentOpenedMl + (bottlesToOpen * bottleCapacity)) - totalMlNeeded;
-
-  const updatedItem = {
-    ...item,
-    units: newUnits,
-    openedBottleMl: newOpenedMl,
-    decants5ml: (item.decants5ml || 0) + d5,
-    decants10ml: (item.decants10ml || 0) + d10,
-    decants30ml: (item.decants30ml || 0) + d30,
+  const patch = buildDecantSizeToggleUpdate(item, size, enabled);
+  const { openedBottleMl: _legacyOpened, ...cleanItem } = item;
+  const updatedItem: InventoryItem = {
+    ...cleanItem,
+    ...patch,
   };
+  const sanitizedUpdatedItem = JSON.parse(JSON.stringify(updatedItem));
+  const sanitizedPatch = JSON.parse(JSON.stringify(patch));
 
   const batch = writeBatch(db);
-  batch.set(invRef, updatedItem);
+  batch.set(doc(db, 'inventory', item.id), sanitizedUpdatedItem);
 
-  // Update public catalog
-  const publicItem: PublicCatalogItem = { ...updatedItem };
-  delete (publicItem as any).priceBs;
-  delete (publicItem as any).wholesalePrice;
-  batch.set(doc(db, 'public_catalog', inventoryId), publicItem);
-
-  // Update products collection as well to keep units in sync
   if (item.productId) {
     const prodRef = doc(db, 'products', item.productId);
     const prodSnap = await getDoc(prodRef);
     if (prodSnap.exists()) {
-      batch.update(prodRef, {
-        units: newUnits,
-        openedBottleMl: newOpenedMl,
-        decants5ml: updatedItem.decants5ml,
-        decants10ml: updatedItem.decants10ml,
-        decants30ml: updatedItem.decants30ml,
-      });
+      batch.update(prodRef, sanitizedPatch);
     }
   }
 
-  // Log Kardex if bottles were opened
-  if (bottlesToOpen > 0) {
-    const kardexRef = doc(db, 'kardex_logs', generateId());
-    batch.set(kardexRef, {
-      id: kardexRef.id,
-      productId: item.productId,
-      quantity: bottlesToOpen,
-      date: new Date().toISOString().split('T')[0],
-      reason: `Apertura para decants (${totalMlNeeded}ml)`,
-      timestamp: new Date().getTime(),
-      type: 'SALIDA'
-    });
-  }
-
   await batch.commit();
+  await syncToPublicCatalog(sanitizedUpdatedItem);
 
-  if (inMemoryInventory[inventoryId]) {
-    inMemoryInventory[inventoryId] = updatedItem;
-  }
-
-  return updatedItem;
+  return sanitizedUpdatedItem;
 };
 
+export const migrateAllPerfumesDecants = async (): Promise<{
+  updatedCount: number;
+  activeDecantsCount: number;
+  updatedItems: InventoryItem[];
+}> => {
+  const qPerfumes = query(collection(db, 'inventory'), where('categoryType', '==', 'Perfumes'));
+  const snap = await getDocs(qPerfumes);
+
+  const perfumes = snap.docs.map(d => ({ ...d.data(), id: d.id } as InventoryItem));
+  const updatedItems: InventoryItem[] = [];
+  let activeDecantsCount = 0;
+
+  // Keep batches well below Firestore's 500-op limit (up to 2 ops per item: inventory + products)
+  const chunkSize = 150;
+  for (let i = 0; i < perfumes.length; i += chunkSize) {
+    const chunk = perfumes.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+
+    for (const item of chunk) {
+      const patch = buildDecantMigrationPayload(item);
+      const { openedBottleMl: _legacyOpened, ...cleanItem } = item;
+      const updatedItem: InventoryItem = {
+        ...cleanItem,
+        ...patch,
+      };
+      const sanitizedItem = JSON.parse(JSON.stringify(updatedItem));
+      const sanitizedPatch = JSON.parse(JSON.stringify(patch));
+
+      if (updatedItem.hasDecants) {
+        activeDecantsCount++;
+      }
+
+      batch.set(doc(db, 'inventory', item.id), sanitizedItem);
+
+      if (item.productId) {
+        const prodRef = doc(db, 'products', item.productId);
+        const prodSnap = await getDoc(prodRef);
+        if (prodSnap.exists()) {
+          batch.update(prodRef, sanitizedPatch);
+        }
+      }
+
+      updatedItems.push(sanitizedItem);
+    }
+
+    await batch.commit();
+  }
+
+  return {
+    updatedCount: updatedItems.length,
+    activeDecantsCount,
+    updatedItems,
+  };
+};
+
+export const bulkToggleActiveDecantsSize = async (
+  size: DecantSize,
+  enabled: boolean
+): Promise<{
+  updatedCount: number;
+  updatedItems: InventoryItem[];
+}> => {
+  const qPerfumes = query(collection(db, 'inventory'), where('categoryType', '==', 'Perfumes'));
+  const snap = await getDocs(qPerfumes);
+
+  const activePerfumes = snap.docs
+    .map(d => ({ ...d.data(), id: d.id } as InventoryItem))
+    .filter(item => getDecantConfig(item).hasAny);
+
+  const updatedItems: InventoryItem[] = [];
+  const chunkSize = 150;
+
+  for (let i = 0; i < activePerfumes.length; i += chunkSize) {
+    const chunk = activePerfumes.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+
+    for (const item of chunk) {
+      const patch = buildDecantSizeToggleUpdate(item, size, enabled);
+      const { openedBottleMl: _legacyOpened, ...cleanItem } = item;
+      const updatedItem: InventoryItem = {
+        ...cleanItem,
+        ...patch,
+      };
+      const sanitizedItem = JSON.parse(JSON.stringify(updatedItem));
+      const sanitizedPatch = JSON.parse(JSON.stringify(patch));
+
+      batch.set(doc(db, 'inventory', item.id), sanitizedItem);
+
+      if (item.productId) {
+        const prodRef = doc(db, 'products', item.productId);
+        const prodSnap = await getDoc(prodRef);
+        if (prodSnap.exists()) {
+          batch.update(prodRef, sanitizedPatch);
+        }
+      }
+
+      updatedItems.push(sanitizedItem);
+    }
+
+    await batch.commit();
+  }
+
+  return {
+    updatedCount: updatedItems.length,
+    updatedItems,
+  };
+};
 export const adjustProductStock = async (
   productId: string,
   quantityChange: number,
   date: string,
-  reason: string
+  reason: string,
+  variationType: 'sealed' | '5ml' | '10ml' | '30ml' = 'sealed'
 ): Promise<void> => {
   const inventoryRef = doc(db, 'inventory', productId);
   const kardexRef = doc(db, 'kardex_logs', generateId());
@@ -290,22 +336,30 @@ export const adjustProductStock = async (
       throw new Error("El producto no existe en el inventario.");
     }
 
-    const currentUnits = inventoryDoc.data().units || 0;
-    const newUnits = currentUnits + quantityChange;
+    const invData = inventoryDoc.data() as InventoryItem;
+    let fieldToUpdate: 'units' | 'decants5ml' | 'decants10ml' | 'decants30ml' = 'units';
+    if (variationType === '5ml') fieldToUpdate = 'decants5ml';
+    else if (variationType === '10ml') fieldToUpdate = 'decants10ml';
+    else if (variationType === '30ml') fieldToUpdate = 'decants30ml';
 
-    if (newUnits < 0) {
+    const currentValue = (invData[fieldToUpdate] as number) || 0;
+    const newValue = currentValue + quantityChange;
+
+    if (newValue < 0) {
       throw new Error("El stock resultante no puede ser negativo.");
     }
 
     // Update stock
-    transaction.update(inventoryRef, { units: newUnits });
+    transaction.update(inventoryRef, { [fieldToUpdate]: newValue });
 
     // Create Kardex log
+    const baseReason = reason || 'Ajuste manual';
+    const finalReason = variationType === 'sealed' ? baseReason : `${baseReason} (Decant ${variationType})`;
     transaction.set(kardexRef, {
       productId: productId,
       quantity: quantityChange,
       date: date,
-      reason: reason || 'Ajuste manual',
+      reason: finalReason,
       timestamp: new Date().getTime(),
       type: quantityChange >= 0 ? 'ENTRADA' : 'SALIDA'
     });
@@ -350,7 +404,8 @@ export const addProduct = async (product: Omit<Product, 'id'>): Promise<Product>
   }
 
   const id = generateId();
-  const newProductWithId: Product = { ...newProduct, id };
+  const { openedBottleMl: _legacyNewOpened, ...cleanNewProduct } = newProduct as Product;
+  const newProductWithId: Product = { ...cleanNewProduct, id };
   const sanitizedNewProduct = JSON.parse(JSON.stringify(newProductWithId));
   await setDoc(doc(db, 'products', id), sanitizedNewProduct);
 
@@ -373,13 +428,15 @@ export const addProduct = async (product: Omit<Product, 'id'>): Promise<Product>
     wholesalePrice: newProductWithId.wholesalePrice,
     sellingPrice: newProductWithId.sellingPrice,
     hasDecants: newProductWithId.hasDecants,
+    decant5mlEnabled: newProductWithId.decant5mlEnabled,
     decants5ml: newProductWithId.decants5ml,
     decant5mlPrice: newProductWithId.decant5mlPrice,
+    decant10mlEnabled: newProductWithId.decant10mlEnabled,
     decants10ml: newProductWithId.decants10ml,
     decant10mlPrice: newProductWithId.decant10mlPrice,
+    decant30mlEnabled: newProductWithId.decant30mlEnabled,
     decants30ml: newProductWithId.decants30ml,
     decant30mlPrice: newProductWithId.decant30mlPrice,
-    openedBottleMl: newProductWithId.openedBottleMl,
   };
   const sanitizedInvItem = JSON.parse(JSON.stringify(invItem));
   await setDoc(doc(db, 'inventory', invId), sanitizedInvItem);
@@ -408,8 +465,9 @@ export const updateProduct = async (updatedProduct: Product, updatePricesAllStor
   if (!docSnap.exists()) throw new Error("Producto original no encontrado");
   const oldProduct = docSnap.data() as Product;
 
-  // Save updated product record
-  const sanitizedUpdatedProduct = JSON.parse(JSON.stringify(updatedProduct));
+  // Save updated product record (stripping obsolete openedBottleMl)
+  const { openedBottleMl: _legacyProdOpened, ...cleanUpdatedProduct } = updatedProduct;
+  const sanitizedUpdatedProduct = JSON.parse(JSON.stringify(cleanUpdatedProduct));
   await setDoc(doc(db, 'products', updatedProduct.id), sanitizedUpdatedProduct);
 
   // We must update the inventory items across all stores
@@ -442,8 +500,9 @@ export const updateProduct = async (updatedProduct: Product, updatePricesAllStor
 
   // Update all found inventory items
   for (const inv of existingInvItems) {
-    const updatedInv = {
-      ...inv,
+    const { openedBottleMl: _legacyInvOpened, ...cleanInv } = inv;
+    const updatedInv: InventoryItem = {
+      ...cleanInv,
       name: updatedProduct.name,
       brand: updatedProduct.brand,
       category: updatedProduct.category,
@@ -453,13 +512,15 @@ export const updateProduct = async (updatedProduct: Product, updatePricesAllStor
       image: updatedProduct.image || inv.image,
       barcode: updatedProduct.barcode || inv.barcode,
       hasDecants: updatedProduct.hasDecants ?? inv.hasDecants,
+      decant5mlEnabled: updatedProduct.decant5mlEnabled ?? inv.decant5mlEnabled,
       decants5ml: updatedProduct.decants5ml ?? inv.decants5ml,
       decant5mlPrice: updatedProduct.decant5mlPrice ?? inv.decant5mlPrice,
+      decant10mlEnabled: updatedProduct.decant10mlEnabled ?? inv.decant10mlEnabled,
       decants10ml: updatedProduct.decants10ml ?? inv.decants10ml,
       decant10mlPrice: updatedProduct.decant10mlPrice ?? inv.decant10mlPrice,
+      decant30mlEnabled: updatedProduct.decant30mlEnabled ?? inv.decant30mlEnabled,
       decants30ml: updatedProduct.decants30ml ?? inv.decants30ml,
       decant30mlPrice: updatedProduct.decant30mlPrice ?? inv.decant30mlPrice,
-      openedBottleMl: updatedProduct.openedBottleMl ?? inv.openedBottleMl,
     };
 
     if (inv.storeId === 'bodega') {
@@ -605,6 +666,7 @@ export const syncToPublicCatalog = async (item: InventoryItem, isDelete: boolean
     await deleteDoc(docRef);
   } else {
     // Otherwise, create or update the public catalog record, strictly omitting private cost prices
+    // and any disabled decant sizes or legacy openedBottleMl
     const publicItem: PublicCatalogItem = {
       id: item.id,
       productId: item.productId,
@@ -620,6 +682,31 @@ export const syncToPublicCatalog = async (item: InventoryItem, isDelete: boolean
       sellingPrice: item.sellingPrice,
       originalPrice: item.originalPrice,
     };
+
+    if (item.categoryType === 'Perfumes' && item.hasDecants) {
+      const enabled5 = isDecantSizeEnabled(item, '5ml');
+      const enabled10 = isDecantSizeEnabled(item, '10ml');
+      const enabled30 = isDecantSizeEnabled(item, '30ml');
+
+      if (enabled5 || enabled10 || enabled30) {
+        publicItem.hasDecants = true;
+        if (enabled5) {
+          publicItem.decant5mlEnabled = true;
+          publicItem.decants5ml = item.decants5ml || 0;
+          publicItem.decant5mlPrice = item.decant5mlPrice;
+        }
+        if (enabled10) {
+          publicItem.decant10mlEnabled = true;
+          publicItem.decants10ml = item.decants10ml || 0;
+          publicItem.decant10mlPrice = item.decant10mlPrice;
+        }
+        if (enabled30) {
+          publicItem.decant30mlEnabled = true;
+          publicItem.decants30ml = item.decants30ml || 0;
+          publicItem.decant30mlPrice = item.decant30mlPrice;
+        }
+      }
+    }
 
     // Safely strip any undefined properties to prevent Firebase "invalid-argument" crashes on older records
     const sanitizedItem = JSON.parse(JSON.stringify(publicItem));
@@ -700,10 +787,11 @@ export const getPublicInventoryItems = async (
 };
 
 export const updateInventoryItem = async (item: InventoryItem): Promise<InventoryItem> => {
-  const sanitizedItem = JSON.parse(JSON.stringify(item));
+  const { openedBottleMl: _legacyOpened, ...cleanItem } = item;
+  const sanitizedItem = JSON.parse(JSON.stringify(cleanItem));
   await setDoc(doc(db, 'inventory', item.id), sanitizedItem);
   await syncToPublicCatalog(sanitizedItem);
-  return item;
+  return sanitizedItem;
 };
 
 export const deleteInventoryItem = async (id: string): Promise<void> => {
@@ -969,82 +1057,91 @@ export const cancelSale = async (saleId: string, items: { productId: string, nam
   const now = new Date();
 
   await runTransaction(db, async (transaction) => {
-    // 1. Verify all items exist and prepare writes (reads must be done first)
-    const inventoryDocs = [];
-    for (const item of items) {
-      const inventoryRef = doc(db, 'inventory', item.productId);
+    // 1. Read each unique inventory document once (all reads before writes)
+    const uniqueProductIds = Array.from(new Set(items.map(i => i.productId)));
+    const invMap = new Map<string, { ref: ReturnType<typeof doc>; data: InventoryItem }>();
+
+    for (const productId of uniqueProductIds) {
+      const inventoryRef = doc(db, 'inventory', productId);
       const inventoryDoc = await transaction.get(inventoryRef);
-
       if (inventoryDoc.exists()) {
-        const invData = inventoryDoc.data() as InventoryItem;
-
-        let fieldToUpdate = 'units';
-        let currentValue = invData.units || 0;
-        let newValue = currentValue + item.quantity;
-        let kardexQuantity = item.quantity;
-
-        if (item.variationType === 'opened') {
-          // A sale of an opened bottle removes all ML. We can't easily know how much was in there,
-          // but for cancellation logic, we'll assume there is now at least 1 remaining ML to restore
-          // the opened state if it was sold as 'remate'.
-          fieldToUpdate = 'openedBottleMl';
-          currentValue = invData.openedBottleMl || 0;
-          newValue = currentValue > 0 ? currentValue : 1;
-          kardexQuantity = 0; // Doesn't affect numeric unit kardex
-        } else if (item.variationType === '5ml') {
-          fieldToUpdate = 'decants5ml';
-          currentValue = invData.decants5ml || 0;
-          newValue = currentValue + item.quantity;
-          kardexQuantity = 0;
-        } else if (item.variationType === '10ml') {
-          fieldToUpdate = 'decants10ml';
-          currentValue = invData.decants10ml || 0;
-          newValue = currentValue + item.quantity;
-          kardexQuantity = 0;
-        } else if (item.variationType === '30ml') {
-          fieldToUpdate = 'decants30ml';
-          currentValue = invData.decants30ml || 0;
-          newValue = currentValue + item.quantity;
-          kardexQuantity = 0;
-        }
-
-        inventoryDocs.push({
-          ref: inventoryRef,
-          item: item,
-          fieldToUpdate,
-          newValue,
-          kardexQuantity
-        });
+        invMap.set(productId, { ref: inventoryRef, data: inventoryDoc.data() as InventoryItem });
       }
-      // If the product doesn't exist anymore, we just skip returning the stock and Kardex log.
-      // This is necessary because if a dummy product was sold and then deleted, we still need
-      // to be able to cancel the sale to remove the financial record.
     }
 
-    // 2. Perform all writes
-    for (const docData of inventoryDocs) {
-      // Add stock back dynamically based on variation
-      transaction.update(docData.ref, { [docData.fieldToUpdate]: docData.newValue });
+    // Accumulate exact stock increments per (productId, field) in case a sale contains multiple items of the same product
+    const pendingUpdates = new Map<string, { ref: ReturnType<typeof doc>; fields: Record<string, number> }>();
+    const kardexEntries: { productId: string; quantity: number; reason: string }[] = [];
 
-      // Log ENTRADA to Kardex
-      let logReason = 'Anulación de Venta';
-      if (docData.item.variationType && docData.item.variationType !== 'sealed') {
-        logReason = `Anulación de Venta (Decant ${docData.item.variationType})`;
-        if (docData.item.variationType === 'opened') logReason = 'Anulación de Venta (Remate botella abierta)';
+    for (const item of items) {
+      const invEntry = invMap.get(item.productId);
+      if (!invEntry) continue;
+
+      const invData = invEntry.data;
+      const qtyToRestore = Number(item.quantity) || 0;
+
+      if (item.variationType === 'opened') {
+        // Passive compatibility for legacy historical sales: log cancellation without reviving openedBottleMl
+        kardexEntries.push({
+          productId: item.productId,
+          quantity: 0,
+          reason: 'Anulación de Venta (Remate botella abierta legado)'
+        });
+        continue;
       }
 
+      let fieldToUpdate: 'units' | 'decants5ml' | 'decants10ml' | 'decants30ml' = 'units';
+      let logReason = 'Anulación de Venta';
+      let kardexQuantity = qtyToRestore;
+
+      if (item.variationType === '5ml') {
+        fieldToUpdate = 'decants5ml';
+        logReason = 'Anulación de Venta (Decant 5ml)';
+        kardexQuantity = 0;
+      } else if (item.variationType === '10ml') {
+        fieldToUpdate = 'decants10ml';
+        logReason = 'Anulación de Venta (Decant 10ml)';
+        kardexQuantity = 0;
+      } else if (item.variationType === '30ml') {
+        fieldToUpdate = 'decants30ml';
+        logReason = 'Anulación de Venta (Decant 30ml)';
+        kardexQuantity = 0;
+      }
+
+      const existingUpdate = pendingUpdates.get(item.productId) || { ref: invEntry.ref, fields: {} };
+      const baseValue = existingUpdate.fields[fieldToUpdate] !== undefined
+        ? existingUpdate.fields[fieldToUpdate]
+        : ((invData[fieldToUpdate] as number) || 0);
+
+      existingUpdate.fields[fieldToUpdate] = baseValue + qtyToRestore;
+      pendingUpdates.set(item.productId, existingUpdate);
+
+      kardexEntries.push({
+        productId: item.productId,
+        quantity: kardexQuantity,
+        reason: logReason
+      });
+    }
+
+    // 2. Perform all inventory updates
+    for (const { ref: invRef, fields } of pendingUpdates.values()) {
+      transaction.update(invRef, fields);
+    }
+
+    // 3. Log ENTRADA to Kardex
+    for (const entry of kardexEntries) {
       const kardexRef = doc(db, 'kardex_logs', generateId());
       transaction.set(kardexRef, {
-        productId: docData.item.productId,
-        quantity: docData.kardexQuantity, // Positive number or 0 for decants
+        productId: entry.productId,
+        quantity: entry.quantity,
         date: now.toISOString().split('T')[0],
-        reason: logReason,
+        reason: entry.reason,
         timestamp: now.getTime(),
         type: 'ENTRADA'
       });
     }
 
-    // 3. Delete the Sale record
+    // 4. Delete the Sale record
     transaction.delete(saleRef);
   });
 };

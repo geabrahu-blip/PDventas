@@ -1,6 +1,6 @@
 import { useRef, useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
-import { getEffectiveOriginalPrice } from '../utils/pricing';
+import { getEffectiveOriginalPrice, getEnabledDecants } from '../utils/pricing';
 
 interface ProductCarouselProps {
   title: string;
@@ -48,11 +48,12 @@ export default function ProductCarousel({
   if (!products || products.length === 0) return null;
 
   return (
-    <div className="mb-7 sm:mb-9">
-      <div className="flex items-center justify-between mb-3 px-1">
-        <h2 className="text-lg sm:text-xl md:text-2xl font-bold text-gray-900">{title}</h2>
+    <div className="mb-6 sm:mb-8">
+      <div className="flex items-center justify-between mb-2.5 px-1">
+        <h2 className="text-lg sm:text-xl font-bold text-gray-900 tracking-tight">{title}</h2>
         {onViewAll && (
           <button
+            type="button"
             onClick={onViewAll}
             className="text-xs sm:text-sm font-semibold text-primary-600 hover:text-primary-700 transition-colors"
           >
@@ -63,7 +64,7 @@ export default function ProductCarousel({
 
       <div
         ref={carouselRef}
-        className="flex overflow-x-auto gap-2.5 sm:gap-4 snap-x pb-3 scrollbar-hide hide-scrollbar px-1"
+        className="flex overflow-x-auto gap-2.5 sm:gap-3.5 snap-x pb-2.5 scrollbar-hide hide-scrollbar px-1"
         style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
         onTouchStart={handleInteraction}
         onMouseDown={handleInteraction}
@@ -78,12 +79,13 @@ export default function ProductCarousel({
             hasDiscount && originalPrice
               ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100)
               : 0;
+          const enabledDecants = getEnabledDecants(product).filter((d) => d.price > 0);
 
           return (
             <div
               key={product.id}
               onClick={() => onSelectProduct(product)}
-              className="w-[44vw] sm:w-[215px] md:w-[240px] flex-shrink-0 snap-start bg-white rounded-2xl shadow-[0_3px_16px_rgb(0,0,0,0.05)] border border-gray-100 overflow-hidden hover:shadow-[0_10px_28px_rgba(24,181,160,0.14)] transition-all duration-300 group flex flex-col cursor-pointer"
+              className="w-[44vw] sm:w-[215px] md:w-[235px] flex-shrink-0 snap-start bg-white rounded-2xl shadow-[0_3px_16px_rgb(0,0,0,0.05)] border border-gray-100 overflow-hidden hover:shadow-[0_10px_28px_rgba(24,181,160,0.14)] transition-all duration-300 group flex flex-col cursor-pointer"
             >
               {/* Image Container (Option 1A: bigger photo proportion, minimal padding) */}
               <div className="h-40 sm:h-52 bg-gradient-to-br from-white via-gray-50 to-gray-100/80 relative overflow-hidden flex items-center justify-center p-1.5 sm:p-2">
@@ -135,6 +137,19 @@ export default function ProductCarousel({
                         {product.categoryType}
                       </span>
                     )}
+                  </div>
+                )}
+
+                {enabledDecants.length > 0 && (
+                  <div className="flex flex-wrap gap-1 mb-1.5">
+                    {enabledDecants.map((decant) => (
+                      <span
+                        key={decant.size}
+                        className="bg-purple-50 border border-purple-100 text-purple-700 text-[8px] sm:text-[9px] px-1.5 py-0.5 rounded-full font-semibold"
+                      >
+                        {decant.size} · Bs. {decant.price}
+                      </span>
+                    ))}
                   </div>
                 )}
 
