@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
 import { getEffectiveOriginalPrice, getEnabledDecants } from '../utils/pricing';
 
@@ -7,9 +7,16 @@ interface ProductCarouselProps {
   products: any[];
   onViewAll?: () => void;
   onAddToCart: (product: any) => void;
+  onSelectProduct: (product: any) => void;
 }
 
-export default function ProductCarousel({ title, products, onViewAll, onAddToCart }: ProductCarouselProps) {
+export default function ProductCarousel({
+  title,
+  products,
+  onViewAll,
+  onAddToCart,
+  onSelectProduct,
+}: ProductCarouselProps) {
   const carouselRef = useRef<HTMLDivElement>(null);
   const [isAutoScrolling, setIsAutoScrolling] = useState(true);
 
@@ -22,7 +29,7 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
       const firstChild = carousel.children[0] as HTMLElement;
       if (!firstChild) return;
 
-      const itemWidth = firstChild.offsetWidth + 16; // 16px is approx gap
+      const itemWidth = firstChild.offsetWidth + 12;
 
       if (carousel.scrollLeft + carousel.clientWidth >= carousel.scrollWidth - 10) {
         carousel.scrollTo({ left: 0, behavior: 'smooth' });
@@ -41,11 +48,12 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
   if (!products || products.length === 0) return null;
 
   return (
-    <div className="mb-5 sm:mb-6">
+    <div className="mb-6 sm:mb-8">
       <div className="flex items-center justify-between mb-2.5 px-1">
         <h2 className="text-lg sm:text-xl font-bold text-gray-900 tracking-tight">{title}</h2>
         {onViewAll && (
           <button
+            type="button"
             onClick={onViewAll}
             className="text-xs sm:text-sm font-semibold text-primary-600 hover:text-primary-700 transition-colors"
           >
@@ -56,7 +64,7 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
 
       <div
         ref={carouselRef}
-        className="flex overflow-x-auto gap-2.5 sm:gap-3.5 snap-x pb-2 scrollbar-hide hide-scrollbar px-1"
+        className="flex overflow-x-auto gap-2.5 sm:gap-3.5 snap-x pb-2.5 scrollbar-hide hide-scrollbar px-1"
         style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
         onTouchStart={handleInteraction}
         onMouseDown={handleInteraction}
@@ -67,13 +75,20 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
           const originalPrice = getEffectiveOriginalPrice(displayPrice, product.originalPrice);
           const displayCapacity = product.capacity;
           const hasDiscount = Boolean(originalPrice && originalPrice > displayPrice);
-          const discountPercent = hasDiscount && originalPrice ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100) : 0;
+          const discountPercent =
+            hasDiscount && originalPrice
+              ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100)
+              : 0;
           const enabledDecants = getEnabledDecants(product).filter((d) => d.price > 0);
 
           return (
-            <div key={product.id} className="w-[44vw] sm:w-[200px] md:w-[215px] flex-shrink-0 snap-start bg-white rounded-2xl shadow-[0_2px_12px_rgb(0,0,0,0.04)] border border-gray-100 overflow-hidden hover:shadow-[0_8px_24px_rgba(24,181,160,0.12)] transition-all duration-300 group flex flex-col">
-              {/* Image Container */}
-              <div className="h-28 sm:h-36 bg-gradient-to-br from-gray-50 to-gray-100 relative overflow-hidden flex items-center justify-center p-2.5 sm:p-3 cursor-pointer" onClick={() => onAddToCart(product)}>
+            <div
+              key={product.id}
+              onClick={() => onSelectProduct(product)}
+              className="w-[44vw] sm:w-[215px] md:w-[235px] flex-shrink-0 snap-start bg-white rounded-2xl shadow-[0_3px_16px_rgb(0,0,0,0.05)] border border-gray-100 overflow-hidden hover:shadow-[0_10px_28px_rgba(24,181,160,0.14)] transition-all duration-300 group flex flex-col cursor-pointer"
+            >
+              {/* Image Container (Option 1A: bigger photo proportion, minimal padding) */}
+              <div className="h-40 sm:h-52 bg-gradient-to-br from-white via-gray-50 to-gray-100/80 relative overflow-hidden flex items-center justify-center p-1.5 sm:p-2">
                 {displayImage ? (
                   <img
                     src={displayImage}
@@ -82,10 +97,10 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
                     className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-500 drop-shadow-md"
                   />
                 ) : (
-                  <Package className="w-12 h-12 sm:w-16 sm:h-16 text-gray-200" />
+                  <Package className="w-14 h-14 sm:w-18 sm:h-18 text-gray-200" />
                 )}
                 {product.gender && (
-                  <span className="absolute top-1.5 left-1.5 bg-white/90 backdrop-blur-md text-[8px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full text-primary-900 shadow-sm border border-gray-100">
+                  <span className="absolute top-1.5 left-1.5 bg-white/90 backdrop-blur-md text-[8px] sm:text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-full text-primary-900 shadow-sm border border-gray-100">
                     {product.gender}
                   </span>
                 )}
@@ -97,11 +112,11 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
                 )}
               </div>
 
-              {/* Details */}
-              <div className="p-2.5 sm:p-3 flex-1 flex flex-col cursor-pointer" onClick={() => onAddToCart(product)}>
+              {/* Compact Details (Option 1A: no redundant "PRECIO" label) */}
+              <div className="p-2.5 sm:p-3 flex-1 flex flex-col">
                 <div>
                   {product.brand && (
-                    <p className="text-[9px] font-bold text-primary-600 uppercase tracking-wider mb-0.5 line-clamp-1">
+                    <p className="text-[9px] sm:text-[10px] font-bold text-primary-600 uppercase tracking-wider mb-0.5 line-clamp-1">
                       {product.brand}
                     </p>
                   )}
@@ -111,14 +126,14 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
                 </div>
 
                 {(displayCapacity || product.categoryType) && (
-                  <div className="flex flex-wrap gap-1 mt-1 mb-2">
+                  <div className="flex items-center gap-1 mt-1 mb-1.5 overflow-hidden">
                     {displayCapacity && (
-                      <span className="bg-gray-50 border border-gray-100 text-gray-600 text-[9px] px-1.5 py-0.5 rounded font-semibold">
+                      <span className="bg-gray-50 border border-gray-100 text-gray-600 text-[9px] px-1.5 py-0.5 rounded font-semibold whitespace-nowrap">
                         {displayCapacity}
                       </span>
                     )}
                     {product.categoryType && (
-                      <span className="bg-gray-50 border border-gray-100 text-gray-600 text-[9px] px-1.5 py-0.5 rounded font-semibold truncate max-w-[110px]">
+                      <span className="hidden sm:inline-block bg-gray-50 border border-gray-100 text-gray-600 text-[9px] px-1.5 py-0.5 rounded font-semibold truncate">
                         {product.categoryType}
                       </span>
                     )}
@@ -126,7 +141,7 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
                 )}
 
                 {enabledDecants.length > 0 && (
-                  <div className="flex flex-wrap gap-1 mb-2">
+                  <div className="flex flex-wrap gap-1 mb-1.5">
                     {enabledDecants.map((decant) => (
                       <span
                         key={decant.size}
@@ -138,7 +153,7 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
                   </div>
                 )}
 
-                {/* Price and Action */}
+                {/* Price and Quick Add Action */}
                 <div className="mt-auto pt-2 border-t border-gray-100 flex items-end justify-between gap-1.5">
                   <div className="flex flex-col min-w-0">
                     {hasDiscount && (
@@ -152,6 +167,7 @@ export default function ProductCarousel({ title, products, onViewAll, onAddToCar
                   </div>
 
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       onAddToCart(product);
