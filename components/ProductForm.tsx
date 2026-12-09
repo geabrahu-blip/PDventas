@@ -648,7 +648,7 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
         )}
       </div>
 
-      {categoryType === 'Perfumes' && (
+      {isAdmin && categoryType === 'Perfumes' && (
         <div className="bg-white p-6 rounded-xl shadow-sm border border-teal-100">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-lg font-semibold text-teal-900">Venta de Decants</h3>

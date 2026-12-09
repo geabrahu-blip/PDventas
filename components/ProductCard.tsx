@@ -10,9 +10,17 @@ interface ProductCardProps {
 }
 
 export const ProductCard = memo(({ product, cartQuantity, onAddToCart }: ProductCardProps) => {
+  const hasPerfumeVariationsStock =
+    product.categoryType === 'Perfumes' && (
+      (product.decants5ml || 0) > 0 ||
+      (product.decants10ml || 0) > 0 ||
+      (product.decants30ml || 0) > 0 ||
+      (product.openedBottleMl || 0) > 0
+    );
   const availableStock = product.units - cartQuantity;
-  const isOutOfStockForCart = availableStock <= 0;
+  const isOutOfStockForCart = availableStock <= 0 && !hasPerfumeVariationsStock;
   const isLowStock = product.units > 0 && product.units <= 2;
+  const isOnlyVariations = product.units <= 0 && hasPerfumeVariationsStock;
   const effectiveOriginalPrice = getEffectiveOriginalPrice(product.sellingPrice, product.originalPrice);
   const hasDiscount = Boolean(effectiveOriginalPrice && effectiveOriginalPrice > product.sellingPrice);
 
@@ -33,11 +41,11 @@ export const ProductCard = memo(({ product, cartQuantity, onAddToCart }: Product
           )}
           {/* Stock Badge */}
           <div className={`absolute top-3 right-3 text-[10px] font-semibold px-2.5 py-1 rounded-full shadow-sm backdrop-blur-sm border
-            ${isOutOfStockForCart ? 'bg-red-50/90 text-red-600 border-red-100' : isLowStock
+            ${isOnlyVariations ? 'bg-purple-50/90 text-purple-700 border-purple-200' : isOutOfStockForCart ? 'bg-red-50/90 text-red-600 border-red-100' : isLowStock
               ? 'bg-orange-50/90 text-orange-600 border-orange-100'
               : 'bg-white/90 text-slate-600 border-slate-200'}
           `}>
-            {product.units} {product.units === 1 ? 'ud' : 'uds'}
+            {isOnlyVariations ? 'Decants' : `${product.units} ${product.units === 1 ? 'ud' : 'uds'}`}
           </div>
       </div>
       <div className="p-4 flex flex-col flex-1 border-t border-slate-50/50">

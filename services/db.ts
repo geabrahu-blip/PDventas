@@ -29,12 +29,13 @@ export const createPendingQRSale = async (
   globalDiscount: number,
   userId?: string,
   userName?: string,
+  discountReason?: string,
 ): Promise<string> => {
   const saleId = generateId();
   const saleRef = doc(db, 'sales', saleId);
   const now = new Date();
 
-  await setDoc(saleRef, {
+  const pendingSaleData: Record<string, any> = {
     storeId: 'bodega',
     clientName: clientName || 'Cliente Ocasional',
     userId: userId || null,
@@ -50,7 +51,13 @@ export const createPendingQRSale = async (
     date: now.toISOString(),
     timestamp: now.getTime(),
     status: 'PENDING_QR' // Special status for Beta QR
-  });
+  };
+
+  if (globalDiscount > 0 && discountReason && discountReason.trim()) {
+    pendingSaleData.discountReason = discountReason.trim();
+  }
+
+  await setDoc(saleRef, pendingSaleData);
 
   return saleId;
 };
@@ -71,7 +78,8 @@ export const processPOSSale = async (
   amountCash?: number,
   amountQR?: number,
   existingSaleId?: string,
-  manualConfirmation?: boolean
+  manualConfirmation?: boolean,
+  discountReason?: string
 ): Promise<void> => {
   const saleId = existingSaleId || generateId();
   const saleRef = doc(db, 'sales', saleId);
@@ -167,6 +175,10 @@ export const processPOSSale = async (
 
     if (manualConfirmation) {
       saleData.manualConfirmation = true;
+    }
+
+    if (globalDiscount > 0 && discountReason && discountReason.trim()) {
+      saleData.discountReason = discountReason.trim();
     }
 
     if (existingSaleId) {

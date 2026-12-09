@@ -88,18 +88,26 @@ export default function Alerts() {
   }, [showToast, inventory]);
 
   useEffect(() => {
-    fetchAlerts(true);
-  }, [fetchAlerts]);
+    if (isAdmin) {
+      fetchAlerts(true);
+    }
+  }, [isAdmin, fetchAlerts]);
 
   useEffect(() => {
-    fetchSuggestions(suggestionsDate);
-  }, [fetchSuggestions, suggestionsDate]);
+    if (isAdmin) {
+      fetchSuggestions(suggestionsDate);
+    }
+  }, [isAdmin, fetchSuggestions, suggestionsDate]);
 
   const handleLoadMore = () => {
     if (!isLoadingMore && hasMore) {
       fetchAlerts(false);
     }
   };
+
+  if (!isAdmin) {
+    return <div className="p-4 text-center text-red-500">Acceso denegado</div>;
+  }
 
   if (loading) {
     return (

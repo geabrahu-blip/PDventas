@@ -1,16 +1,17 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { Sale } from '../types';
 import { getSales, cancelSale } from '../services/db';
-import { FileText, Calendar, DollarSign, Trash2, Search } from 'lucide-react';
+import { FileText, Calendar, DollarSign, Trash2, Search, Printer } from 'lucide-react';
 import { useToast } from '../context/ToastContext';
 import ConfirmModal from '../components/ConfirmModal';
 import { useAuth } from '../context/AuthContext';
 import { getLocalDateString, getYesterdayDateString, getThisWeekRange, getThisMonthRange } from '../utils/dateUtils';
 import { useInventory } from '../context/InventoryContext';
+import { printReceipt } from '../utils/printReceipt';
 
 const SalesReport = () => {
   const { showToast } = useToast();
-  const { isAdmin } = useAuth();
+  const { user, isAdmin } = useAuth();
   const { refreshInventory } = useInventory();
   const [sales, setSales] = useState<Sale[]>([]);
 
@@ -25,27 +26,27 @@ const SalesReport = () => {
 
   const loadData = useCallback(async () => {
     try {
-      // Vendors strictly see today
+      // Vendors strictly see their own sales from today
       if (!isAdmin) {
         const today = getLocalDateString();
         const salesData = await getSales(today, today);
-        setSales(salesData);
+        const filteredVendorSales = salesData.filter(
+          (sale) => sale.status !== 'PENDING_QR' && sale.userId === user?.id
+        );
+        setSales(filteredVendorSales);
         return;
       }
 
-      // Admin sees based on range
-      if (activeFilter === 'todas') {
-        const salesData = await getSales();
-        setSales(salesData);
-      } else {
-        const salesData = await getSales(startDate, endDate);
-        setSales(salesData);
-      }
+      // Admin sees based on range (excluding incomplete PENDING_QR orders)
+      const salesData = activeFilter === 'todas'
+        ? await getSales()
+        : await getSales(startDate, endDate);
+      setSales(salesData.filter((sale) => sale.status !== 'PENDING_QR'));
     } catch (error) {
       console.error('Error loading sales:', error);
       showToast('Error al cargar ventas', 'error');
     }
-  }, [showToast, startDate, endDate, isAdmin, activeFilter]);
+  }, [showToast, startDate, endDate, isAdmin, activeFilter, user?.id]);
 
   useEffect(() => {
     loadData();
@@ -93,6 +94,23 @@ const SalesReport = () => {
   const handleDeleteClick = (sale: Sale) => {
     setSaleToDelete(sale);
     setIsDeleteModalOpen(true);
+  };
+
+  const handleReprint = (sale: Sale) => {
+    printReceipt({
+      items: sale.items.map((item) => ({
+        name: item.name,
+        quantity: item.quantity,
+        price: item.price
+      })),
+      subtotal: sale.subtotal,
+      discount: sale.globalDiscount ?? sale.discount ?? 0,
+      total: sale.total,
+      date: new Date(sale.date),
+      paymentMethod: sale.paymentMethod,
+      amountCash: sale.paymentMethod === 'Mixto' ? (sale.amountCash ?? 0) : undefined,
+      amountQR: sale.paymentMethod === 'Mixto' ? (sale.amountQR ?? 0) : undefined
+    });
   };
 
   const confirmDelete = async () => {
@@ -243,7 +261,7 @@ const SalesReport = () => {
       ) : (
         <div className="bg-teal-50 p-4 rounded-lg border border-teal-100 flex items-center gap-2">
           <Calendar className="w-5 h-5 text-teal-600" />
-          <span className="text-teal-800 font-medium">Estás visualizando las ventas de hoy.</span>
+          <span className="text-teal-800 font-medium">Estás visualizando tus ventas de hoy.</span>
         </div>
       )}
 
@@ -308,7 +326,7 @@ const SalesReport = () => {
                 <th className="px-6 py-4">Productos</th>
                 <th className="px-6 py-4">Pago</th>
                 <th className="px-6 py-4 text-right">Total</th>
-                {isAdmin && <th className="px-6 py-4 text-center">Acciones</th>}
+                <th className="px-6 py-4 text-center">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200">
@@ -352,22 +370,33 @@ const SalesReport = () => {
                   <td className="px-6 py-4 text-right font-bold text-teal-600">
                     Bs. {(sale.total || 0).toFixed(2)}
                   </td>
-                  {isAdmin && (
-                    <td className="px-6 py-4 text-center">
-                      <button
-                        onClick={() => handleDeleteClick(sale)}
-                        className="p-1 text-gray-400 hover:text-red-600 rounded-full transition-colors"
-                        title="Anular venta y devolver stock"
-                      >
-                        <Trash2 className="w-5 h-5 mx-auto" />
-                      </button>
-                    </td>
-                  )}
+                  <td className="px-6 py-4 text-center">
+                    <div className="flex items-center justify-center gap-1">
+                      {sale.status !== 'PENDING_QR' && (
+                        <button
+                          onClick={() => handleReprint(sale)}
+                          className="p-1.5 text-gray-500 hover:text-teal-600 hover:bg-teal-50 rounded-full transition-colors"
+                          title="Reimprimir ticket"
+                        >
+                          <Printer className="w-4 h-4" />
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <button
+                          onClick={() => handleDeleteClick(sale)}
+                          className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-full transition-colors"
+                          title="Anular venta y devolver stock"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </td>
                 </tr>
               ))}
               {sales.length === 0 && (
                 <tr>
-                  <td colSpan={isAdmin ? 8 : 7} className="px-6 py-8 text-center text-gray-500">
+                  <td colSpan={8} className="px-6 py-8 text-center text-gray-500">
                     No se encontraron ventas para los filtros seleccionados.
                   </td>
                 </tr>
