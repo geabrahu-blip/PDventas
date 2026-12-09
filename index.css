@@ -19,6 +19,74 @@ body {
   color: #111827;
 }
 
+/* Shimmer Sweep animation for Christmas logo medallion (GPU-only) */
+@keyframes logo-shimmer-sweep {
+  0%, 72% {
+    transform: translate3d(-150%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  78% {
+    opacity: 0.75;
+  }
+  92% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(250%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.logo-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: -15% 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.55) 45%,
+    rgba(254, 240, 138, 0.45) 55%,
+    transparent 100%
+  );
+  transform: translate3d(-150%, 0, 0) skewX(-22deg);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: logo-shimmer-sweep 5.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Gentle snowfall animation for public catalog (GPU-only) */
+@keyframes catalog-snowfall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(var(--snow-drift, 18px), 50vh, 0) rotate(180deg);
+  }
+  100% {
+    transform: translate3d(calc(var(--snow-drift, 18px) * -0.5), 110vh, 0) rotate(360deg);
+  }
+}
+
+.catalog-snowflake {
+  position: fixed;
+  top: -20px;
+  pointer-events: none;
+  user-select: none;
+  will-change: transform;
+  animation-name: catalog-snowfall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .logo-shimmer::after,
+  .catalog-snowflake {
+    animation: none !important;
+    display: none !important;
+  }
+}
+
 @media print {
   html, body, #root {
     height: auto !important;
