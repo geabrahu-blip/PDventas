@@ -8,11 +8,19 @@ import { doc, getDoc } from 'firebase/firestore';
 import { User } from '../types';
 
 export default function Login() {
-  const { user, login } = useAuth();
+  const { user, login, loading } = useAuth();
   const navigate = useNavigate();
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-teal-600" />
+      </div>
+    );
+  }
 
   if (user) {
     return <Navigate to={user.role === 'admin' ? "/inventory" : "/pos"} replace />;

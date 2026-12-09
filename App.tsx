@@ -1,35 +1,47 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
-import Layout from './components/Layout';
-import Login from './pages/Login';
-import SalesReport from './pages/SalesReport';
-import Inventory from './pages/Inventory';
 import Catalog from './pages/Catalog';
-// import Kardex from './pages/Kardex';
-import POS from './pages/POS';
-import Users from './pages/Users';
-import Alerts from './pages/Alerts';
+
+const Layout = lazy(() => import('./components/Layout'));
+const Login = lazy(() => import('./pages/Login'));
+const SalesReport = lazy(() => import('./pages/SalesReport'));
+const Inventory = lazy(() => import('./pages/Inventory'));
+// const Kardex = lazy(() => import('./pages/Kardex'));
+const POS = lazy(() => import('./pages/POS'));
+const Users = lazy(() => import('./pages/Users'));
+const Alerts = lazy(() => import('./pages/Alerts'));
+
+function RouteFallback() {
+  return (
+    <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+      <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-teal-600" />
+    </div>
+  );
+}
 
 function App() {
   return (
     <AuthProvider>
       <ToastProvider>
         <BrowserRouter>
-          <Routes>
-            <Route path="/" element={<Navigate to="/catalogo" replace />} />
-            <Route path="/login" element={<Login />} />
-          <Route path="/catalogo" element={<Catalog />} />
-          <Route element={<Layout />}>
-            <Route path="/inventory" element={<Inventory />} />
-            <Route path="/pos" element={<POS />} />
-            {/* <Route path="/kardex" element={<Kardex />} /> */}
-            <Route path="/reports" element={<SalesReport />} />
-            <Route path="/users" element={<Users />} />
-            <Route path="/alerts" element={<Alerts />} />
-            </Route>
-            <Route path="*" element={<Navigate to="/catalogo" replace />} />
-          </Routes>
+          <Suspense fallback={<RouteFallback />}>
+            <Routes>
+              <Route path="/" element={<Navigate to="/catalogo" replace />} />
+              <Route path="/login" element={<Login />} />
+              <Route path="/catalogo" element={<Catalog />} />
+              <Route element={<Layout />}>
+                <Route path="/inventory" element={<Inventory />} />
+                <Route path="/pos" element={<POS />} />
+                {/* <Route path="/kardex" element={<Kardex />} /> */}
+                <Route path="/reports" element={<SalesReport />} />
+                <Route path="/users" element={<Users />} />
+                <Route path="/alerts" element={<Alerts />} />
+              </Route>
+              <Route path="*" element={<Navigate to="/catalogo" replace />} />
+            </Routes>
+          </Suspense>
         </BrowserRouter>
       </ToastProvider>
     </AuthProvider>

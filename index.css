@@ -19,6 +19,129 @@ body {
   color: #111827;
 }
 
+/* Shimmer Sweep animation for Christmas logo medallion (GPU-only) */
+@keyframes logo-shimmer-sweep {
+  0%, 72% {
+    transform: translate3d(-150%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  78% {
+    opacity: 0.75;
+  }
+  92% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(250%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+.logo-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: -15% 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.55) 45%,
+    rgba(254, 240, 138, 0.45) 55%,
+    transparent 100%
+  );
+  transform: translate3d(-150%, 0, 0) skewX(-22deg);
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: logo-shimmer-sweep 5.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* 3D smooth coin-spin loader animation for Christmas logo (Option L1, GPU-only) */
+@keyframes logo-spin-3d {
+  0% {
+    transform: perspective(700px) rotateY(0deg) scale(1);
+  }
+  50% {
+    transform: perspective(700px) rotateY(180deg) scale(1.04);
+  }
+  100% {
+    transform: perspective(700px) rotateY(360deg) scale(1);
+  }
+}
+
+@keyframes logo-halo-pulse {
+  0%, 100% {
+    transform: scale(0.95);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.9;
+  }
+}
+
+.logo-loader-3d {
+  will-change: transform;
+  animation: logo-spin-3d 2.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.logo-loader-halo {
+  will-change: transform, opacity;
+  animation: logo-halo-pulse 2.6s ease-in-out infinite;
+}
+
+/* Gentle snowfall animation for public catalog (Option 2A, GPU-only) */
+@keyframes catalog-snowfall {
+  0% {
+    transform: translate3d(0, -10vh, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(var(--snow-drift, 18px), 50vh, 0) rotate(180deg);
+  }
+  100% {
+    transform: translate3d(calc(var(--snow-drift, 18px) * -0.5), 110vh, 0) rotate(360deg);
+  }
+}
+
+.catalog-snowflake {
+  position: fixed;
+  top: -28px;
+  pointer-events: none;
+  user-select: none;
+  will-change: transform;
+  animation-name: catalog-snowfall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+/* Bottom-Sheet / Modal entry animation */
+@keyframes sheet-slide-up {
+  from {
+    transform: translate3d(0, 24px, 0);
+    opacity: 0;
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.sheet-enter {
+  animation: sheet-slide-up 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .logo-shimmer::after,
+  .catalog-snowflake {
+    animation: none !important;
+    display: none !important;
+  }
+  .logo-loader-3d,
+  .logo-loader-halo,
+  .sheet-enter {
+    animation: none !important;
+  }
+}
+
 @media print {
   html, body, #root {
     height: auto !important;
