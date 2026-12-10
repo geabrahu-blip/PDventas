@@ -124,31 +124,23 @@ service cloud.firestore {
       );
     }
 
-    // Validates openedBottleMl sale (remate): if modified, must become exactly 0
-    // and must not exceed the previous value (defaulting missing to 0).
-    function isValidOpenedBottleDecrement() {
-      let affected = request.resource.data.diff(resource.data).affectedKeys();
-      let oldVal = resource.data.get('openedBottleMl', 0);
-      let safeOldVal = oldVal is number ? oldVal : 0;
-      return !affected.hasAny(['openedBottleMl']) || (
-        'openedBottleMl' in request.resource.data &&
-        request.resource.data.openedBottleMl is number &&
-        request.resource.data.openedBottleMl == 0 &&
-        request.resource.data.openedBottleMl <= safeOldVal
-      );
-    }
-
     // Seller stock sale decrement: only stock fields may change, at least one must
     // change, and no stock field may ever increase.
     function isValidSellerStockDecrement() {
       let affected = request.resource.data.diff(resource.data).affectedKeys();
       return affected.size() > 0 &&
-        affected.hasOnly(['units', 'decants5ml', 'decants10ml', 'decants30ml', 'openedBottleMl']) &&
+        affected.hasOnly(['units', 'decants5ml', 'decants10ml', 'decants30ml']) &&
         isValidStockDecrementField('units') &&
         isValidStockDecrementField('decants5ml') &&
         isValidStockDecrementField('decants10ml') &&
-        isValidStockDecrementField('decants30ml') &&
-        isValidOpenedBottleDecrement();
+        isValidStockDecrementField('decants30ml');
+    }
+
+    // Verifies that a field in public_catalog matches inventory/{id} 1-to-1:
+    // absent in data if absent in invAfter, and equal to invAfter[field] if present.
+    function matchesInventoryField(data, invAfter, field) {
+      return (!(field in invAfter) && !(field in data)) ||
+        ((field in invAfter) && (field in data) && data[field] == invAfter[field]);
     }
 
     // Validates public_catalog document written by a seller during processPOSSale
@@ -172,12 +164,22 @@ service cloud.firestore {
         'name' in data &&
         'name' in invAfter &&
         data.name == invAfter.name &&
-        (!('originalPrice' in data) || (('originalPrice' in invAfter) && data.originalPrice == invAfter.originalPrice));
+        matchesInventoryField(data, invAfter, 'productId') &&
+        matchesInventoryField(data, invAfter, 'storeId') &&
+        matchesInventoryField(data, invAfter, 'brand') &&
+        matchesInventoryField(data, invAfter, 'category') &&
+        matchesInventoryField(data, invAfter, 'gender') &&
+        matchesInventoryField(data, invAfter, 'capacity') &&
+        matchesInventoryField(data, invAfter, 'categoryType') &&
+        matchesInventoryField(data, invAfter, 'image') &&
+        matchesInventoryField(data, invAfter, 'originalPrice');
     }
 
     function isValidSellerPublicCatalogWrite(id) {
       let invPath = /databases/$(database)/documents/inventory/$(id);
       return existsAfter(invPath) &&
+        'id' in request.resource.data &&
+        request.resource.data.id == id &&
         isValidPublicCatalogAgainstInventory(request.resource.data, getAfter(invPath).data);
     }
 
@@ -212,7 +214,7 @@ service cloud.firestore {
     // Note: cancelSale (which increments stock back) is intentionally admin-only;
     // sellers may only decrement stock during POS sales or update the barcode field.
     match /inventory/{id} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin() || isSeller();
       allow create, delete: if isAdmin();
       allow update: if isAdmin() || (
         isSeller() && (

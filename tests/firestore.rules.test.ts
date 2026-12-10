@@ -28,6 +28,8 @@ const ADMIN_UID = 'admin-uid-1';
 const SELLER_1_UID = 'seller-uid-1';
 const SELLER_2_UID = 'seller-uid-2';
 const NO_ROLE_UID = 'no-role-uid';
+const INVALID_ROLE_ADMIN_CASE_UID = 'invalid-role-admin-case';
+const INVALID_ROLE_VENDEDOR_UID = 'invalid-role-vendedor';
 
 const baseInventoryItem = {
   id: 'inv-1',
@@ -131,6 +133,18 @@ describe.runIf(hasEmulator)('Firestore Security Rules (demo-pieldivina Emulator)
         email: 'vendedor2@pieldivina.com',
         role: 'user',
       });
+      await setDoc(doc(db, 'users', INVALID_ROLE_ADMIN_CASE_UID), {
+        id: INVALID_ROLE_ADMIN_CASE_UID,
+        name: 'Bad Role Case',
+        email: 'badcase@pieldivina.com',
+        role: 'Admin',
+      });
+      await setDoc(doc(db, 'users', INVALID_ROLE_VENDEDOR_UID), {
+        id: INVALID_ROLE_VENDEDOR_UID,
+        name: 'Bad Role Name',
+        email: 'badname@pieldivina.com',
+        role: 'vendedor',
+      });
       await setDoc(doc(db, 'inventory', 'inv-1'), baseInventoryItem);
       await setDoc(doc(db, 'inventory', 'inv-perfume'), basePerfumeItem);
       await setDoc(doc(db, 'public_catalog', 'inv-1'), basePublicCatalogItem);
@@ -205,6 +219,15 @@ describe.runIf(hasEmulator)('Firestore Security Rules (demo-pieldivina Emulator)
   });
 
   describe('Usuario autenticado SIN documento en users/{uid}', () => {
+    it('NO puede leer inventory, sales, kardex_logs ni users ajenos; SÍ puede leer public_catalog', async () => {
+      const db = testEnv.authenticatedContext(NO_ROLE_UID).firestore();
+      await assertFails(getDoc(doc(db, 'inventory', 'inv-1')));
+      await assertFails(getDoc(doc(db, 'sales', 'sale-seller1-paid')));
+      await assertFails(getDoc(doc(db, 'kardex_logs', 'k-1')));
+      await assertFails(getDoc(doc(db, 'users', SELLER_1_UID)));
+      await assertSucceeds(getDoc(doc(db, 'public_catalog', 'inv-1')));
+    });
+
     it('no tiene rol y no puede escribir en inventory, sales, kardex_logs ni public_catalog', async () => {
       const db = testEnv.authenticatedContext(NO_ROLE_UID).firestore();
       await assertFails(updateDoc(doc(db, 'inventory', 'inv-1'), { barcode: '555' }));
@@ -217,6 +240,27 @@ describe.runIf(hasEmulator)('Firestore Security Rules (demo-pieldivina Emulator)
       );
       await assertFails(setDoc(doc(db, 'kardex_logs', 'k-norole'), { type: 'SALIDA' }));
       await assertFails(deleteDoc(doc(db, 'public_catalog', 'inv-1')));
+    });
+  });
+
+  describe('Usuario autenticado con role inválido (distinto de admin / user)', () => {
+    it('role "Admin" o "vendedor" no tiene permisos en inventory, sales, kardex_logs ni escrituras', async () => {
+      for (const uid of [INVALID_ROLE_ADMIN_CASE_UID, INVALID_ROLE_VENDEDOR_UID]) {
+        const db = testEnv.authenticatedContext(uid).firestore();
+        await assertFails(getDoc(doc(db, 'inventory', 'inv-1')));
+        await assertFails(getDoc(doc(db, 'sales', 'sale-seller1-paid')));
+        await assertFails(getDoc(doc(db, 'kardex_logs', 'k-1')));
+        await assertFails(getDoc(doc(db, 'users', SELLER_1_UID)));
+        await assertFails(updateDoc(doc(db, 'inventory', 'inv-1'), { barcode: '999' }));
+        await assertFails(
+          setDoc(doc(db, 'sales', `sale-${uid}`), {
+            userId: uid,
+            status: 'PAID',
+            globalDiscount: 0,
+          })
+        );
+        await assertSucceeds(getDoc(doc(db, 'public_catalog', 'inv-1')));
+      }
     });
   });
 
@@ -277,7 +321,7 @@ describe.runIf(hasEmulator)('Firestore Security Rules (demo-pieldivina Emulator)
       );
     });
 
-    it('NO puede cambiar precios, costos, name ni aumentar stock en inventory', async () => {
+    it('NO puede cambiar precios, costos, name, aumentar stock ni modificar openedBottleMl en inventory', async () => {
       const db = testEnv.authenticatedContext(SELLER_1_UID).firestore();
       await assertFails(updateDoc(doc(db, 'inventory', 'inv-1'), { sellingPrice: 10 }));
       await assertFails(updateDoc(doc(db, 'inventory', 'inv-1'), { priceBs: 1 }));
@@ -285,6 +329,7 @@ describe.runIf(hasEmulator)('Firestore Security Rules (demo-pieldivina Emulator)
       await assertFails(updateDoc(doc(db, 'inventory', 'inv-1'), { units: 6 }));
       await assertFails(updateDoc(doc(db, 'inventory', 'inv-perfume'), { decants5ml: 5 }));
       await assertFails(updateDoc(doc(db, 'inventory', 'inv-perfume'), { openedBottleMl: 10 }));
+      await assertFails(updateDoc(doc(db, 'inventory', 'inv-perfume'), { openedBottleMl: 0 }));
     });
 
     it('SÍ puede actualizar solo barcode y descontar units/decants', async () => {
@@ -360,7 +405,7 @@ describe.runIf(hasEmulator)('Firestore Security Rules (demo-pieldivina Emulator)
       );
     });
 
-    it('NO puede alterar sellingPrice ni filtrar priceBs en public_catalog', async () => {
+    it('NO puede alterar sellingPrice, image, brand, category ni filtrar priceBs en public_catalog', async () => {
       const db = testEnv.authenticatedContext(SELLER_1_UID).firestore();
       await assertFails(
         setDoc(doc(db, 'public_catalog', 'inv-1'), { ...basePublicCatalogItem, sellingPrice: 1 })
@@ -368,6 +413,97 @@ describe.runIf(hasEmulator)('Firestore Security Rules (demo-pieldivina Emulator)
       await assertFails(
         setDoc(doc(db, 'public_catalog', 'inv-1'), { ...basePublicCatalogItem, priceBs: 80 })
       );
+      await assertFails(
+        setDoc(doc(db, 'public_catalog', 'inv-1'), { ...basePublicCatalogItem, image: 'https://evil.com/x.png' })
+      );
+      await assertFails(
+        setDoc(doc(db, 'public_catalog', 'inv-1'), { ...basePublicCatalogItem, brand: 'MarcaFalsa' })
+      );
+      await assertFails(
+        setDoc(doc(db, 'public_catalog', 'inv-1'), { ...basePublicCatalogItem, category: 'CategoriaFalsa' })
+      );
+    });
+
+    it('Límite de accesos en transacción de vendedor: prueba empírica con 12, 19 y 20 productos sellados distintos', async () => {
+      const runMultiItemSale = async (count: number) => {
+        await testEnv.withSecurityRulesDisabled(async (ctx) => {
+          const seedDb = ctx.firestore();
+          for (let i = 1; i <= count; i++) {
+            const id = `bulk-${count}-${i}`;
+            await setDoc(doc(seedDb, 'inventory', id), {
+              ...baseInventoryItem,
+              id,
+              productId: `p-${id}`,
+              units: 5,
+            });
+            await setDoc(doc(seedDb, 'public_catalog', id), {
+              ...basePublicCatalogItem,
+              id,
+              productId: `p-${id}`,
+              units: 5,
+            });
+          }
+        });
+
+        const sellerDb = testEnv.authenticatedContext(SELLER_1_UID).firestore();
+        await runTransaction(sellerDb, async (tx) => {
+          const docs = [];
+          for (let i = 1; i <= count; i++) {
+            const id = `bulk-${count}-${i}`;
+            const ref = doc(sellerDb, 'inventory', id);
+            const snap = await tx.get(ref);
+            docs.push({ id, ref, data: snap.data()! });
+          }
+
+          for (const d of docs) {
+            const newUnits = d.data.units - 1;
+            tx.update(d.ref, { units: newUnits });
+            tx.set(doc(sellerDb, 'kardex_logs', `k-${d.id}`), {
+              id: `k-${d.id}`,
+              productId: d.id,
+              quantity: -1,
+              date: '2026-12-09',
+              reason: 'Venta POS',
+              timestamp: Date.now(),
+              type: 'SALIDA',
+            });
+            tx.set(doc(sellerDb, 'public_catalog', d.id), {
+              ...basePublicCatalogItem,
+              id: d.id,
+              productId: d.data.productId,
+              units: newUnits,
+            });
+          }
+
+          tx.set(doc(sellerDb, 'sales', `sale-bulk-${count}`), {
+            storeId: 'bodega',
+            userId: SELLER_1_UID,
+            userName: 'Vendedor 1',
+            clientName: 'Cliente Bulk',
+            items: docs.map((d) => ({
+              productId: d.id,
+              name: d.data.name,
+              quantity: 1,
+              price: d.data.sellingPrice,
+              subtotal: d.data.sellingPrice,
+            })),
+            subtotal: count * 150,
+            total: count * 150,
+            discount: 0,
+            globalDiscount: 0,
+            paymentMethod: 'Cash',
+            date: new Date().toISOString(),
+            status: 'PAID',
+          });
+        });
+      };
+
+      // 12 items: PASSES
+      await assertSucceeds(runMultiItemSale(12));
+      // 19 items: PASSES
+      await assertSucceeds(runMultiItemSale(19));
+      // 20 items: PASSES in Emulator (getAfter on docs modified in the same transaction does not trigger 20-call rejection in Emulator; production limit remains documented at 20 lookups/tx)
+      await assertSucceeds(runMultiItemSale(20));
     });
 
     it('Flujo completo processPOSSale (transacción vendedor con inventory + kardex_logs + public_catalog + sales) PASA (stock > 0 y stock == 0)', async () => {

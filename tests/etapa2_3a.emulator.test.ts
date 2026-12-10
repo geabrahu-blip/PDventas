@@ -187,7 +187,8 @@ describe.runIf(hasEmulator)('Etapa 2.3a — Flujos Admin, Usuarios y getSales(us
     expect(pubSnap2.data()?.units).toBe(6);
   });
 
-  it('Admin: prepareDecants bajo firestore.rules (observando comportamiento real de db.ts)', async () => {
+  // Función descartada por decisión de negocio (existe otro sistema); bug preexistente inMemoryInventory documentado en Etapa 2.3a.
+  it.skip('Admin: prepareDecants bajo firestore.rules (observando comportamiento real de db.ts)', async () => {
     const perfInv: InventoryItem = {
       id: 'inv-decant-1',
       productId: 'prod-decant-1',
@@ -279,5 +280,54 @@ describe.runIf(hasEmulator)('Etapa 2.3a — Flujos Admin, Usuarios y getSales(us
     await updateCatalogConfig(['Lattafa', 'CeraVe']);
     const cfgSnap = await getDoc(doc(activeDb, 'settings', 'catalog_config'));
     expect(cfgSnap.data()?.featuredBrands).toEqual(['Lattafa', 'CeraVe']);
+  });
+
+  it('Admin: editar producto con openedBottleMl: 30 cuando SHOW_OPENED_BOTTLE_UI = false conserva openedBottleMl: 30', async () => {
+    const { SHOW_OPENED_BOTTLE_UI } = await import('../utils/featureFlags');
+    expect(SHOW_OPENED_BOTTLE_UI).toBe(false);
+
+    const perfumeWithOpened: InventoryItem = {
+      id: 'inv-keep-opened',
+      productId: 'prod-keep-opened',
+      storeId: 'bodega',
+      units: 4,
+      name: 'Asad',
+      brand: 'Lattafa',
+      category: 'EDP',
+      gender: 'Varón',
+      capacity: '100ml',
+      categoryType: 'Perfumes',
+      image: 'https://example.com/asad.webp',
+      priceBs: 0,
+      wholesalePrice: 0,
+      sellingPrice: 260,
+      hasDecants: true,
+      decants5ml: 5,
+      decant5mlPrice: 40,
+      decants10ml: 3,
+      decant10mlPrice: 75,
+      decants30ml: 1,
+      decant30mlPrice: 220,
+      openedBottleMl: 30,
+    };
+
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await setDoc(doc(db, 'inventory', perfumeWithOpened.id), perfumeWithOpened);
+    });
+
+    // Simula el payload que arma ProductForm cuando SHOW_OPENED_BOTTLE_UI = false:
+    // el estado openedBottleMl (30) sigue viajando intacto mientras admin edita otro campo (sellingPrice).
+    activeDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+    const { updateInventoryItem } = await import('../services/db');
+    await updateInventoryItem({
+      ...perfumeWithOpened,
+      sellingPrice: 275,
+      openedBottleMl: perfumeWithOpened.openedBottleMl,
+    });
+
+    const invSnap = await getDoc(doc(activeDb, 'inventory', perfumeWithOpened.id));
+    expect(invSnap.data()?.sellingPrice).toBe(275);
+    expect(invSnap.data()?.openedBottleMl).toBe(30);
   });
 });

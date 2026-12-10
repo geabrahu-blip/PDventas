@@ -8,6 +8,7 @@ import { useAuth } from '../context/AuthContext';
 import { searchInventoryItems } from '../services/db';
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { storage } from '../services/firebase';
+import { SHOW_OPENED_BOTTLE_UI } from '../utils/featureFlags';
 
 interface ProductFormProps {
   onAdd: (product: Omit<Product, 'id'>) => void;
@@ -748,23 +749,25 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
               </div>
 
               {/* Opened Bottle Ml Info */}
-              <div className="col-span-1 sm:col-span-2 md:col-span-3">
-                <div className="flex items-center gap-4 bg-yellow-50 p-3 rounded-lg border border-yellow-200">
-                  <div className="flex-1">
-                    <label className="block text-sm font-medium text-yellow-800 mb-1">Mililitros restantes (Botella Abierta)</label>
-                    <p className="text-xs text-yellow-700">Para control interno de cuánto líquido queda de la botella usada para decants.</p>
-                  </div>
-                  <div className="w-32">
-                    <input
-                      type="number"
-                      value={openedBottleMl}
-                      onChange={(e) => setOpenedBottleMl(e.target.value === '' ? '' : Number(e.target.value))}
-                      placeholder="Ej. 75"
-                      className="w-full px-3 py-2 border border-yellow-300 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-yellow-500"
-                    />
+              {SHOW_OPENED_BOTTLE_UI && (
+                <div className="col-span-1 sm:col-span-2 md:col-span-3">
+                  <div className="flex items-center gap-4 bg-yellow-50 p-3 rounded-lg border border-yellow-200">
+                    <div className="flex-1">
+                      <label className="block text-sm font-medium text-yellow-800 mb-1">Mililitros restantes (Botella Abierta)</label>
+                      <p className="text-xs text-yellow-700">Para control interno de cuánto líquido queda de la botella usada para decants.</p>
+                    </div>
+                    <div className="w-32">
+                      <input
+                        type="number"
+                        value={openedBottleMl}
+                        onChange={(e) => setOpenedBottleMl(e.target.value === '' ? '' : Number(e.target.value))}
+                        placeholder="Ej. 75"
+                        className="w-full px-3 py-2 border border-yellow-300 bg-white rounded-md focus:outline-none focus:ring-2 focus:ring-yellow-500"
+                      />
+                    </div>
                   </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
         </div>

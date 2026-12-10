@@ -12,6 +12,7 @@ import { useToast } from '../context/ToastContext';
 import ConfirmModal from '../components/ConfirmModal';
 import { CatalogSettingsModal } from '../components/CatalogSettingsModal';
 import { Settings } from 'lucide-react';
+import { ENABLE_PREPARE_DECANTS, SHOW_OPENED_BOTTLE_UI } from '../utils/featureFlags';
 
 const Inventory = () => {
   const { isAdmin } = useAuth();
@@ -390,7 +391,7 @@ const Inventory = () => {
                           {(product.decants5ml || 0) > 0 && <span className="inline-flex items-center gap-1 bg-purple-50 text-purple-700 px-2 py-0.5 rounded-full text-xs font-medium border border-purple-100"><Droplet className="w-3 h-3"/> 5ml: {product.decants5ml}</span>}
                           {(product.decants10ml || 0) > 0 && <span className="inline-flex items-center gap-1 bg-purple-50 text-purple-700 px-2 py-0.5 rounded-full text-xs font-medium border border-purple-100"><Droplet className="w-3 h-3"/> 10ml: {product.decants10ml}</span>}
                           {(product.decants30ml || 0) > 0 && <span className="inline-flex items-center gap-1 bg-purple-50 text-purple-700 px-2 py-0.5 rounded-full text-xs font-medium border border-purple-100"><Droplet className="w-3 h-3"/> 30ml: {product.decants30ml}</span>}
-                          {(product.openedBottleMl || 0) > 0 && <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full text-xs font-medium border border-amber-200"><Droplet className="w-3 h-3"/> Abierto: {product.openedBottleMl}ml</span>}
+                          {SHOW_OPENED_BOTTLE_UI && (product.openedBottleMl || 0) > 0 && <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full text-xs font-medium border border-amber-200"><Droplet className="w-3 h-3"/> Abierto: {product.openedBottleMl}ml</span>}
                         </div>
                       )}
                     </div>
@@ -423,7 +424,7 @@ const Inventory = () => {
                 </td>
                 <td className="px-6 py-4 text-center">
                   <div className="flex items-center justify-center gap-2">
-                    {isAdmin && product.categoryType === 'Perfumes' && product.hasDecants && (
+                    {ENABLE_PREPARE_DECANTS && isAdmin && product.categoryType === 'Perfumes' && product.hasDecants && (
                       <button
                         onClick={() => handleOpenDecant(product)}
                         className="inline-flex items-center p-1.5 text-purple-600 hover:bg-purple-50 rounded-md transition-colors"
@@ -513,7 +514,7 @@ const Inventory = () => {
                         {(product.decants5ml || 0) > 0 && <span className="inline-flex items-center gap-1 bg-purple-50 text-purple-700 px-1.5 py-0.5 rounded text-[10px] font-medium border border-purple-100"><Droplet className="w-2.5 h-2.5"/> 5ml: {product.decants5ml}</span>}
                         {(product.decants10ml || 0) > 0 && <span className="inline-flex items-center gap-1 bg-purple-50 text-purple-700 px-1.5 py-0.5 rounded text-[10px] font-medium border border-purple-100"><Droplet className="w-2.5 h-2.5"/> 10ml: {product.decants10ml}</span>}
                         {(product.decants30ml || 0) > 0 && <span className="inline-flex items-center gap-1 bg-purple-50 text-purple-700 px-1.5 py-0.5 rounded text-[10px] font-medium border border-purple-100"><Droplet className="w-2.5 h-2.5"/> 30ml: {product.decants30ml}</span>}
-                        {(product.openedBottleMl || 0) > 0 && <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded text-[10px] font-medium border border-amber-200"><Droplet className="w-2.5 h-2.5"/> Abierto: {product.openedBottleMl}ml</span>}
+                        {SHOW_OPENED_BOTTLE_UI && (product.openedBottleMl || 0) > 0 && <span className="inline-flex items-center gap-1 bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded text-[10px] font-medium border border-amber-200"><Droplet className="w-2.5 h-2.5"/> Abierto: {product.openedBottleMl}ml</span>}
                       </div>
                     )}
 
@@ -532,7 +533,7 @@ const Inventory = () => {
                 </div>
 
                 <div className="flex items-center gap-2 pt-2 border-t border-gray-50">
-                  {isAdmin && product.categoryType === 'Perfumes' && product.hasDecants && (
+                  {ENABLE_PREPARE_DECANTS && isAdmin && product.categoryType === 'Perfumes' && product.hasDecants && (
                     <button
                       onClick={() => handleOpenDecant(product)}
                       className="flex-1 flex items-center justify-center gap-1.5 min-h-[44px] bg-purple-50 text-purple-600 hover:bg-purple-100 rounded-lg text-sm font-medium transition-colors"
@@ -573,12 +574,14 @@ const Inventory = () => {
         )}
       </div>
 
-      <PrepareDecantsModal
-        isOpen={isDecantModalOpen}
-        onClose={() => setIsDecantModalOpen(false)}
-        product={selectedDecantProduct}
-        onConfirm={handleDecantConfirm}
-      />
+      {ENABLE_PREPARE_DECANTS && (
+        <PrepareDecantsModal
+          isOpen={isDecantModalOpen}
+          onClose={() => setIsDecantModalOpen(false)}
+          product={selectedDecantProduct}
+          onConfirm={handleDecantConfirm}
+        />
+      )}
 
       {/* Adjust Stock Modal */}
       {isAdjustModalOpen && selectedAdjustItem && (
