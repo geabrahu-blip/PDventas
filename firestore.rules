@@ -1,0 +1,335 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: users
+// Document ID: {uid} (Firebase Auth UID)
+// Fields:
+//   - id: string (required) - Firebase Auth UID
+//   - name: string (required) - Display name
+//   - username: string (optional) - Login username
+//   - email: string (required) - Internal Firebase Auth email (PII)
+//   - role: string (required, 'admin' | 'user') - RBAC role
+//   - storeId: string (optional) - Assigned store ID
+//
+// Collection: inventory
+// Document ID: {id}
+// Fields:
+//   - id, productId, storeId, name, image: string
+//   - units: number (>= 0)
+//   - priceBs, wholesalePrice, sellingPrice: number (priceBs/wholesalePrice are private)
+//   - originalPrice: number (optional)
+//   - brand, category, gender, capacity, categoryType, expirationDate, barcode: string (optional)
+//   - hasDecants: bool (optional)
+//   - decant5mlEnabled, decant10mlEnabled, decant30mlEnabled: bool (optional)
+//   - decants5ml, decant5mlPrice, decants10ml, decant10mlPrice,
+//     decants30ml, decant30mlPrice, openedBottleMl: number (optional)
+//
+// Collection: public_catalog
+// Document ID: {id} (matches inventory/{id})
+// Fields (publicly readable, MUST NOT contain priceBs, wholesalePrice, openedBottleMl, or barcode):
+//   - id, productId, storeId, name, image: string
+//   - units: number (> 0)
+//   - sellingPrice: number
+//   - originalPrice: number (optional)
+//   - brand, category, gender, capacity, categoryType: string (optional)
+//   - hasDecants: bool (optional, true only when enabled in inventory)
+//   - decant5mlEnabled, decant10mlEnabled, decant30mlEnabled: bool (optional)
+//   - decants5ml, decant5mlPrice, decants10ml, decant10mlPrice,
+//     decants30ml, decant30mlPrice: number (optional)
+//
+// Collection: sales
+// Document ID: {id}
+// Fields:
+//   - storeId, clientName, date: string
+//   - userId: string (seller's Firebase Auth UID)
+//   - userName, discountReason: string (optional)
+//   - items: list of SaleItem maps
+//   - subtotal, total: number
+//   - globalDiscount, discount: number (optional, 0..20 for sellers)
+//   - paymentMethod: string ('Cash' | 'QR' | 'Mixto')
+//   - amountCash, amountQR, timestamp: number (optional/nullable)
+//   - status: string ('PENDING_QR' | 'PAID')
+//   - manualConfirmation: bool (optional)
+//
+// Collection: kardex_logs
+// Document ID: {id}
+// Fields:
+//   - id, productId, date, reason: string
+//   - quantity, timestamp: number
+//   - type: string ('ENTRADA' | 'SALIDA' | 'AJUSTE')
+//
+// Collection: settings
+// Document ID: catalog_config (public read), other {docId} (admin only)
+//
+// Admin-only collections (Cloud Functions use Admin SDK and bypass rules):
+//   - products/{id}
+//   - processed_webhooks/{id}
+//   - unmatched_payments/{id}
+//   - stores/{id}
+//   - transfers/{id}
+//   - restock_list/{id}
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Safely reads the caller's role from users/{uid}.
+    // Returns null if unauthenticated, if the user document does not exist,
+    // or if the role field is absent. Firestore caches document lookups per
+    // path within a request/transaction, keeping this to 1 get() per request.
+    function role() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', null)
+        : null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && role() == 'admin';
+    }
+
+    function isSeller() {
+      return isSignedIn() && role() == 'user';
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Seller may update ONLY the barcode field on an inventory document.
+    function isValidSellerBarcodeUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['barcode']) &&
+        'barcode' in request.resource.data &&
+        request.resource.data.barcode is string &&
+        request.resource.data.barcode.size() <= 128;
+    }
+
+    // Validates a single stock field decrement (new value is a number in [0, oldVal]).
+    // Missing or non-numeric old values default to 0, preventing any stock increase.
+    function isValidStockDecrementField(field) {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      let oldVal = resource.data.get(field, 0);
+      let safeOldVal = oldVal is number ? oldVal : 0;
+      return !affected.hasAny([field]) || (
+        field in request.resource.data &&
+        request.resource.data[field] is number &&
+        request.resource.data[field] >= 0 &&
+        request.resource.data[field] <= safeOldVal
+      );
+    }
+
+    // Seller stock sale decrement: only stock fields may change, at least one must
+    // change, and no stock field may ever increase.
+    function isValidSellerStockDecrement() {
+      let affected = request.resource.data.diff(resource.data).affectedKeys();
+      return affected.size() > 0 &&
+        affected.hasOnly(['units', 'decants5ml', 'decants10ml', 'decants30ml']) &&
+        isValidStockDecrementField('units') &&
+        isValidStockDecrementField('decants5ml') &&
+        isValidStockDecrementField('decants10ml') &&
+        isValidStockDecrementField('decants30ml');
+    }
+
+    // Verifies that a field in public_catalog matches inventory/{id} 1-to-1:
+    // absent in data if absent in invAfter, and equal to invAfter[field] if present.
+    function matchesInventoryField(data, invAfter, field) {
+      return (!(field in invAfter) && !(field in data)) ||
+        ((field in invAfter) && (field in data) && data[field] == invAfter[field]);
+    }
+
+    // Validates optional decant fields for a given size (5ml, 10ml, 30ml) when
+    // present in public_catalog against the post-transaction inventory/{id} state.
+    function isValidOptionalDecantSize(data, invAfter, enabledField, stockField, priceField) {
+      return (!(enabledField in data) || data[enabledField] == true) &&
+        (!(stockField in data) || (data[stockField] is number && data[stockField] == invAfter.get(stockField, 0))) &&
+        (!(priceField in data) || ((priceField in invAfter) && data[priceField] == invAfter[priceField]));
+    }
+
+    // Validates public_catalog document written by a seller during processPOSSale
+    // against the post-transaction state of inventory/{id}.
+    function isValidPublicCatalogAgainstInventory(data, invAfter) {
+      return data.keys().hasOnly([
+          'id', 'productId', 'storeId', 'units', 'name', 'brand',
+          'category', 'gender', 'capacity', 'categoryType', 'image',
+          'sellingPrice', 'originalPrice',
+          'hasDecants',
+          'decant5mlEnabled', 'decants5ml', 'decant5mlPrice',
+          'decant10mlEnabled', 'decants10ml', 'decant10mlPrice',
+          'decant30mlEnabled', 'decants30ml', 'decant30mlPrice'
+        ]) &&
+        !('priceBs' in data) &&
+        !('wholesalePrice' in data) &&
+        'units' in data &&
+        data.units is number &&
+        data.units > 0 &&
+        'units' in invAfter &&
+        data.units == invAfter.units &&
+        'sellingPrice' in data &&
+        'sellingPrice' in invAfter &&
+        data.sellingPrice == invAfter.sellingPrice &&
+        'name' in data &&
+        'name' in invAfter &&
+        data.name == invAfter.name &&
+        matchesInventoryField(data, invAfter, 'productId') &&
+        matchesInventoryField(data, invAfter, 'storeId') &&
+        matchesInventoryField(data, invAfter, 'brand') &&
+        matchesInventoryField(data, invAfter, 'category') &&
+        matchesInventoryField(data, invAfter, 'gender') &&
+        matchesInventoryField(data, invAfter, 'capacity') &&
+        matchesInventoryField(data, invAfter, 'categoryType') &&
+        matchesInventoryField(data, invAfter, 'image') &&
+        matchesInventoryField(data, invAfter, 'originalPrice') &&
+        (!('hasDecants' in data) || (data.hasDecants == true && invAfter.get('hasDecants', false) == true)) &&
+        isValidOptionalDecantSize(data, invAfter, 'decant5mlEnabled', 'decants5ml', 'decant5mlPrice') &&
+        isValidOptionalDecantSize(data, invAfter, 'decant10mlEnabled', 'decants10ml', 'decant10mlPrice') &&
+        isValidOptionalDecantSize(data, invAfter, 'decant30mlEnabled', 'decants30ml', 'decant30mlPrice');
+    }
+
+    function isValidSellerPublicCatalogWrite(id) {
+      let invPath = /databases/$(database)/documents/inventory/$(id);
+      return existsAfter(invPath) &&
+        'id' in request.resource.data &&
+        request.resource.data.id == id &&
+        isValidPublicCatalogAgainstInventory(request.resource.data, getAfter(invPath).data);
+    }
+
+    function isValidSellerPublicCatalogDelete(id) {
+      let invPath = /databases/$(database)/documents/inventory/$(id);
+      return existsAfter(invPath) &&
+        'units' in getAfter(invPath).data &&
+        getAfter(invPath).data.units is number &&
+        getAfter(invPath).data.units <= 0;
+    }
+
+    // Validates seller discount bounds (0..20) on both create and update.
+    function isValidSellerSaleDiscounts(data) {
+      return (!('globalDiscount' in data) || (data.globalDiscount is number && data.globalDiscount >= 0 && data.globalDiscount <= 20)) &&
+        (!('discount' in data) || (data.discount is number && data.discount >= 0 && data.discount <= 20));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Users (contains PII such as email; strict owner-or-admin read).
+    // Nobody — not even an admin — can modify their own role.
+    match /users/{uid} {
+      allow read: if isAdmin() || (isSignedIn() && request.auth.uid == uid);
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() &&
+        !(request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasAny(['role']));
+    }
+
+    // Inventory
+    // Note: cancelSale (which increments stock back) is intentionally admin-only;
+    // sellers may only decrement stock during POS sales or update the barcode field.
+    match /inventory/{id} {
+      allow read: if isAdmin() || isSeller();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin() || (
+        isSeller() && (
+          isValidSellerBarcodeUpdate() ||
+          isValidSellerStockDecrement()
+        )
+      );
+    }
+
+    // Public web catalog (intentionally public read; no cost fields allowed).
+    // Sellers may sync or delete entries only inside the processPOSSale transaction
+    // when validated against getAfter(/databases/$(database)/documents/inventory/$(id)).
+    match /public_catalog/{id} {
+      allow read: if true;
+      allow create, update: if isAdmin() || (isSeller() && isValidSellerPublicCatalogWrite(id));
+      allow delete: if isAdmin() || (isSeller() && isValidSellerPublicCatalogDelete(id));
+    }
+
+    // Sales
+    match /sales/{id} {
+      allow read: if isAdmin() || (isSeller() && resource.data.userId == request.auth.uid);
+      allow create: if isAdmin() || (
+        isSeller() &&
+        'userId' in request.resource.data &&
+        request.resource.data.userId == request.auth.uid &&
+        'status' in request.resource.data &&
+        request.resource.data.status in ['PAID', 'PENDING_QR'] &&
+        isValidSellerSaleDiscounts(request.resource.data)
+      );
+      allow update: if isAdmin() || (
+        isSeller() &&
+        resource.data.userId == request.auth.uid &&
+        'userId' in request.resource.data &&
+        request.resource.data.userId == request.auth.uid &&
+        resource.data.status == 'PENDING_QR' &&
+        'status' in request.resource.data &&
+        request.resource.data.status == 'PAID' &&
+        isValidSellerSaleDiscounts(request.resource.data)
+      );
+      allow delete: if isAdmin() || (
+        isSeller() &&
+        resource.data.userId == request.auth.uid &&
+        resource.data.status == 'PENDING_QR'
+      );
+    }
+
+    // Kardex logs (sellers may only append SALIDA entries during POS sales)
+    match /kardex_logs/{id} {
+      allow read, update, delete: if isAdmin();
+      allow create: if isAdmin() || (
+        isSeller() &&
+        'type' in request.resource.data &&
+        request.resource.data.type == 'SALIDA'
+      );
+    }
+
+    // Settings: catalog_config is publicly readable; all other settings are admin-only
+    match /settings/catalog_config {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /settings/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Admin-only collections (Cloud Functions use Admin SDK and bypass rules)
+    match /products/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    match /processed_webhooks/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    match /unmatched_payments/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    match /stores/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    match /transfers/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    match /restock_list/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    // Default deny for any unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

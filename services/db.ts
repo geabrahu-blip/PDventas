@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   setDoc,
+  updateDoc,
   getDoc,
   getDocs,
   deleteDoc,
@@ -24,6 +25,7 @@ import {
   buildDecantSizeToggleUpdate,
   buildDecantMigrationPayload
 } from '../utils/decants';
+import { SYNC_PUBLIC_CATALOG_ON_SALE } from '../utils/featureFlags';
 
 // Helper to get a random ID when not provided
 const generateId = () => doc(collection(db, 'dummy')).id;
@@ -36,12 +38,13 @@ export const createPendingQRSale = async (
   globalDiscount: number,
   userId?: string,
   userName?: string,
+  discountReason?: string,
 ): Promise<string> => {
   const saleId = generateId();
   const saleRef = doc(db, 'sales', saleId);
   const now = new Date();
 
-  await setDoc(saleRef, {
+  const pendingSaleData: Record<string, any> = {
     storeId: 'bodega',
     clientName: clientName || 'Cliente Ocasional',
     userId: userId || null,
@@ -57,7 +60,13 @@ export const createPendingQRSale = async (
     date: now.toISOString(),
     timestamp: now.getTime(),
     status: 'PENDING_QR' // Special status for Beta QR
-  });
+  };
+
+  if (globalDiscount > 0 && discountReason && discountReason.trim()) {
+    pendingSaleData.discountReason = discountReason.trim();
+  }
+
+  await setDoc(saleRef, pendingSaleData);
 
   return saleId;
 };
@@ -78,7 +87,8 @@ export const processPOSSale = async (
   amountCash?: number,
   amountQR?: number,
   existingSaleId?: string,
-  manualConfirmation?: boolean
+  manualConfirmation?: boolean,
+  discountReason?: string
 ): Promise<void> => {
   const saleId = existingSaleId || generateId();
   const saleRef = doc(db, 'sales', saleId);
@@ -87,6 +97,8 @@ export const processPOSSale = async (
   await runTransaction(db, async (transaction) => {
     // 1. Verify stock for all items (All READS must come before any WRITES in a Firestore Transaction)
     const inventoryDocs = [];
+    const sealedPublicCatalogUpdates = new Map<string, { invData: InventoryItem; units: number }>();
+
     for (const item of items) {
       const inventoryRef = doc(db, 'inventory', item.productId);
       const inventoryDoc = await transaction.get(inventoryRef);
@@ -100,7 +112,8 @@ export const processPOSSale = async (
       let fieldToUpdate = 'units';
 
       if (!item.variationType || item.variationType === 'sealed') {
-        available = invData.units || 0;
+        const tracked = SYNC_PUBLIC_CATALOG_ON_SALE ? sealedPublicCatalogUpdates.get(item.productId) : undefined;
+        available = tracked ? tracked.units : (invData.units || 0);
       } else if (item.variationType === '5ml') {
         available = invData.decants5ml || 0;
         fieldToUpdate = 'decants5ml';
@@ -117,6 +130,13 @@ export const processPOSSale = async (
       }
 
       const newValue = available - item.quantity;
+
+      if (SYNC_PUBLIC_CATALOG_ON_SALE && (!item.variationType || item.variationType === 'sealed')) {
+        sealedPublicCatalogUpdates.set(item.productId, {
+          invData: { ...invData, id: item.productId },
+          units: newValue
+        });
+      }
 
       inventoryDocs.push({
         ref: inventoryRef,
@@ -149,6 +169,17 @@ export const processPOSSale = async (
       });
     }
 
+    if (SYNC_PUBLIC_CATALOG_ON_SALE) {
+      for (const [prodId, state] of sealedPublicCatalogUpdates.entries()) {
+        const publicRef = doc(db, 'public_catalog', prodId);
+        if (state.units <= 0) {
+          transaction.delete(publicRef);
+        } else {
+          transaction.set(publicRef, buildPublicCatalogItem({ ...state.invData, id: prodId, units: state.units }));
+        }
+      }
+    }
+
     // 3. Create or Update the Sale record
     const saleData: any = {
       storeId: 'bodega', // Hardcoded single store
@@ -168,6 +199,10 @@ export const processPOSSale = async (
 
     if (manualConfirmation) {
       saleData.manualConfirmation = true;
+    }
+
+    if (globalDiscount > 0 && discountReason && discountReason.trim()) {
+      saleData.discountReason = discountReason.trim();
     }
 
     if (existingSaleId) {
@@ -351,6 +386,15 @@ export const adjustProductStock = async (
 
     // Update stock
     transaction.update(inventoryRef, { [fieldToUpdate]: newValue });
+
+    if (SYNC_PUBLIC_CATALOG_ON_SALE && fieldToUpdate === 'units') {
+      const publicRef = doc(db, 'public_catalog', productId);
+      if (newValue <= 0) {
+        transaction.delete(publicRef);
+      } else {
+        transaction.set(publicRef, buildPublicCatalogItem({ ...invData, id: productId, units: newValue }));
+      }
+    }
 
     // Create Kardex log
     const baseReason = reason || 'Ajuste manual';
@@ -657,6 +701,54 @@ export interface PaginatedResult {
   lastDoc: QueryDocumentSnapshot<DocumentData> | null;
 }
 
+// Pure builder for public_catalog document, strictly omitting private cost prices
+// and any disabled decant sizes or legacy openedBottleMl
+export const buildPublicCatalogItem = (item: InventoryItem): PublicCatalogItem => {
+  const publicItem: PublicCatalogItem = {
+    id: item.id,
+    productId: item.productId,
+    storeId: item.storeId,
+    units: item.units,
+    name: item.name,
+    brand: item.brand,
+    category: item.category,
+    gender: item.gender,
+    capacity: item.capacity,
+    categoryType: item.categoryType,
+    image: item.image,
+    sellingPrice: item.sellingPrice,
+    originalPrice: item.originalPrice,
+  };
+
+  if (item.categoryType === 'Perfumes' && item.hasDecants) {
+    const enabled5 = isDecantSizeEnabled(item, '5ml');
+    const enabled10 = isDecantSizeEnabled(item, '10ml');
+    const enabled30 = isDecantSizeEnabled(item, '30ml');
+
+    if (enabled5 || enabled10 || enabled30) {
+      publicItem.hasDecants = true;
+      if (enabled5) {
+        publicItem.decant5mlEnabled = true;
+        publicItem.decants5ml = item.decants5ml || 0;
+        publicItem.decant5mlPrice = item.decant5mlPrice;
+      }
+      if (enabled10) {
+        publicItem.decant10mlEnabled = true;
+        publicItem.decants10ml = item.decants10ml || 0;
+        publicItem.decant10mlPrice = item.decant10mlPrice;
+      }
+      if (enabled30) {
+        publicItem.decant30mlEnabled = true;
+        publicItem.decants30ml = item.decants30ml || 0;
+        publicItem.decant30mlPrice = item.decant30mlPrice;
+      }
+    }
+  }
+
+  // Safely strip any undefined properties to prevent Firebase "invalid-argument" crashes on older records
+  return JSON.parse(JSON.stringify(publicItem));
+};
+
 // Fetches inventory strictly from the server, 12 at a time, hiding sensitive data
 export const syncToPublicCatalog = async (item: InventoryItem, isDelete: boolean = false): Promise<void> => {
   const docRef = doc(db, 'public_catalog', item.id);
@@ -666,50 +758,7 @@ export const syncToPublicCatalog = async (item: InventoryItem, isDelete: boolean
     await deleteDoc(docRef);
   } else {
     // Otherwise, create or update the public catalog record, strictly omitting private cost prices
-    // and any disabled decant sizes or legacy openedBottleMl
-    const publicItem: PublicCatalogItem = {
-      id: item.id,
-      productId: item.productId,
-      storeId: item.storeId,
-      units: item.units,
-      name: item.name,
-      brand: item.brand,
-      category: item.category,
-      gender: item.gender,
-      capacity: item.capacity,
-      categoryType: item.categoryType,
-      image: item.image,
-      sellingPrice: item.sellingPrice,
-      originalPrice: item.originalPrice,
-    };
-
-    if (item.categoryType === 'Perfumes' && item.hasDecants) {
-      const enabled5 = isDecantSizeEnabled(item, '5ml');
-      const enabled10 = isDecantSizeEnabled(item, '10ml');
-      const enabled30 = isDecantSizeEnabled(item, '30ml');
-
-      if (enabled5 || enabled10 || enabled30) {
-        publicItem.hasDecants = true;
-        if (enabled5) {
-          publicItem.decant5mlEnabled = true;
-          publicItem.decants5ml = item.decants5ml || 0;
-          publicItem.decant5mlPrice = item.decant5mlPrice;
-        }
-        if (enabled10) {
-          publicItem.decant10mlEnabled = true;
-          publicItem.decants10ml = item.decants10ml || 0;
-          publicItem.decant10mlPrice = item.decant10mlPrice;
-        }
-        if (enabled30) {
-          publicItem.decant30mlEnabled = true;
-          publicItem.decants30ml = item.decants30ml || 0;
-          publicItem.decant30mlPrice = item.decant30mlPrice;
-        }
-      }
-    }
-
-    // Safely strip any undefined properties to prevent Firebase "invalid-argument" crashes on older records
-    const sanitizedItem = JSON.parse(JSON.stringify(publicItem));
+    const sanitizedItem = buildPublicCatalogItem(item);
     await setDoc(docRef, sanitizedItem);
   }
 };
@@ -792,6 +841,10 @@ export const updateInventoryItem = async (item: InventoryItem): Promise<Inventor
   await setDoc(doc(db, 'inventory', item.id), sanitizedItem);
   await syncToPublicCatalog(sanitizedItem);
   return sanitizedItem;
+};
+
+export const updateInventoryBarcode = async (id: string, barcode: string): Promise<void> => {
+  await updateDoc(doc(db, 'inventory', id), { barcode });
 };
 
 export const deleteInventoryItem = async (id: string): Promise<void> => {
@@ -1007,8 +1060,12 @@ export const getSalesSummaryByDate = async (dateStr: string): Promise<DailySales
   return summaryList.sort((a, b) => b.quantitySold - a.quantitySold);
 };
 
-export const getSales = async (startDateStr?: string, endDateStr?: string): Promise<Sale[]> => {
-  let q;
+export const getSales = async (startDateStr?: string, endDateStr?: string, userId?: string): Promise<Sale[]> => {
+  const constraints: any[] = [];
+
+  if (userId) {
+    constraints.push(where('userId', '==', userId));
+  }
 
   if (startDateStr && endDateStr) {
     // Treat dates as local time (YYYY-MM-DD)
@@ -1018,26 +1075,19 @@ export const getSales = async (startDateStr?: string, endDateStr?: string): Prom
     const startObj = new Date(startYear, startMonth - 1, startDay, 0, 0, 0, 0);
     const endObj = new Date(endYear, endMonth - 1, endDay, 23, 59, 59, 999);
 
-    q = query(
-      collection(db, 'sales'),
-      where('date', '>=', startObj.toISOString()),
-      where('date', '<=', endObj.toISOString())
-    );
+    constraints.push(where('date', '>=', startObj.toISOString()));
+    constraints.push(where('date', '<=', endObj.toISOString()));
   } else if (startDateStr) {
     // Fallback for single date (used by vendor view)
     const [year, month, day] = startDateStr.split('-').map(Number);
     const startDate = new Date(year, month - 1, day, 0, 0, 0, 0);
     const endDate = new Date(year, month - 1, day, 23, 59, 59, 999);
 
-    q = query(
-      collection(db, 'sales'),
-      where('date', '>=', startDate.toISOString()),
-      where('date', '<=', endDate.toISOString())
-    );
-  } else {
-    // All sales
-    q = query(collection(db, 'sales'));
+    constraints.push(where('date', '>=', startDate.toISOString()));
+    constraints.push(where('date', '<=', endDate.toISOString()));
   }
+
+  const q = query(collection(db, 'sales'), ...constraints);
 
   const querySnapshot = await getDocs(q);
   // Fix: explicitly inject the document ID into the returned object
@@ -1139,6 +1189,20 @@ export const cancelSale = async (saleId: string, items: { productId: string, nam
         timestamp: now.getTime(),
         type: 'ENTRADA'
       });
+    }
+
+    if (SYNC_PUBLIC_CATALOG_ON_SALE) {
+      for (const [prodId, { fields }] of pendingUpdates.entries()) {
+        if (fields.units === undefined) continue;
+        const invEntry = invMap.get(prodId);
+        if (!invEntry) continue;
+        const publicRef = doc(db, 'public_catalog', prodId);
+        if (fields.units <= 0) {
+          transaction.delete(publicRef);
+        } else {
+          transaction.set(publicRef, buildPublicCatalogItem({ ...invEntry.data, id: prodId, ...fields }));
+        }
+      }
     }
 
     // 4. Delete the Sale record

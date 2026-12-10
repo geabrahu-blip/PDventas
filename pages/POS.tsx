@@ -12,6 +12,7 @@ import { printReceipt } from '../utils/printReceipt';
 import { ProductCard } from '../components/ProductCard';
 import VariationModal from '../components/pos/VariationModal';
 import { hasAnyEnabledDecant } from '../utils/pricing';
+import { ENABLE_OPENED_SALE, ENABLE_QR_AUTO } from '../utils/featureFlags';
 
 interface CartItem {
   product: InventoryItem;
@@ -22,7 +23,9 @@ const POS = () => {
   const { inventory: products, isLoading, updateMultipleLocalInventoryItems } = useInventory();
 
   const { showToast } = useToast();
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
+
+  const MAX_VENDOR_DISCOUNT = 20;
 
   const [inputValue, setInputValue] = useState('');
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -35,6 +38,9 @@ const POS = () => {
   const [selectedVariationProduct, setSelectedVariationProduct] = useState<InventoryItem | null>(null);
   const [mixedAmountCash, setMixedAmountCash] = useState<number | ''>('');
   const [globalDiscount, setGlobalDiscount] = useState<number | ''>('');
+  const [discountReason, setDiscountReason] = useState('');
+  const [discountWarning, setDiscountWarning] = useState<string | null>(null);
+  const [amountReceived, setAmountReceived] = useState<number | ''>('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [activeTab, setActiveTab] = useState<'catalog' | 'cart'>('catalog');
 
@@ -115,7 +121,8 @@ const POS = () => {
         undefined,
         undefined,
         saleId,
-        isManual
+        isManual,
+        discountReason.trim() || undefined
       );
 
       // Descontar inventario localmente para UI instantánea
@@ -139,9 +146,9 @@ const POS = () => {
             };
           }
         } else {
-          // Normal sealed product
-          const id = item.product.id;
-          const baseProd = modificationsMap[id] || item.product;
+          // Normal sealed product (or perfume sealed variation)
+          const id = productData.originalProductId || item.product.id;
+          const baseProd = modificationsMap[id] || products.find(p => p.id === id) || item.product;
           modificationsMap[id] = {
             ...baseProd,
             units: Math.max(0, baseProd.units - item.quantity)
@@ -171,6 +178,9 @@ const POS = () => {
       setCart([]);
       setClientName('');
       setGlobalDiscount('');
+      setDiscountReason('');
+      setDiscountWarning(null);
+      setAmountReceived('');
       setPaymentMethod('Cash');
       setInputValue('');
     } catch (error) {
@@ -181,9 +191,22 @@ const POS = () => {
     }
   };
 
+  const hasAvailableStock = useCallback((p: InventoryItem) => {
+    if (p.units > 0) return true;
+    if (p.categoryType === 'Perfumes') {
+      return (
+        (p.decants5ml || 0) > 0 ||
+        (p.decants10ml || 0) > 0 ||
+        (p.decants30ml || 0) > 0 ||
+        (ENABLE_OPENED_SALE && (p.openedBottleMl || 0) > 0)
+      );
+    }
+    return false;
+  }, []);
+
   // Filter products for the catalog
   const filteredProducts = useMemo(() => {
-    let filtered = products.filter(p => p.units > 0);
+    let filtered = products.filter(hasAvailableStock);
 
     if (inputValue.trim() !== '') {
       const searchTerm = inputValue.toLowerCase().trim();
@@ -195,7 +218,7 @@ const POS = () => {
     }
 
     return filtered;
-  }, [products, inputValue]);
+  }, [products, inputValue, hasAvailableStock]);
 
   // Derived calculations
   const totalItems = useMemo(() => {
@@ -210,6 +233,12 @@ const POS = () => {
     const discountAmount = Number(globalDiscount) || 0;
     return Math.max(0, subtotal - discountAmount);
   }, [subtotal, globalDiscount]);
+
+  const cashDue = useMemo(() => {
+    if (paymentMethod === 'Cash') return total;
+    if (paymentMethod === 'Mixto') return Number(mixedAmountCash) || 0;
+    return 0;
+  }, [paymentMethod, total, mixedAmountCash]);
 
   // Cart operations
   const addToCart = useCallback((product: InventoryItem) => {
@@ -305,6 +334,12 @@ const POS = () => {
       return;
     }
 
+    const discountVal = Number(globalDiscount) || 0;
+    if (!isAdmin && discountVal > MAX_VENDOR_DISCOUNT) {
+      showToast(`Los vendedores solo pueden aplicar descuentos de hasta Bs. ${MAX_VENDOR_DISCOUNT.toFixed(2)}`, 'error');
+      return;
+    }
+
     if (paymentMethod === 'Mixto') {
       const qrAmt = Number(mixedAmountQR) || 0;
       const cashAmt = Number(mixedAmountCash) || 0;
@@ -336,9 +371,10 @@ const POS = () => {
           saleItems,
           subtotal,
           total,
-          Number(globalDiscount) || 0,
+          discountVal,
           user?.id,
-          user?.name
+          user?.name,
+          discountReason.trim() || undefined
         );
         setPendingSaleId(saleId);
         setIsProcessing(false); // Stop standard processing to show modal
@@ -350,12 +386,15 @@ const POS = () => {
         saleItems,
         subtotal,
         total,
-        Number(globalDiscount) || 0,
+        discountVal,
         paymentMethod,
         user?.id,
         user?.name,
         paymentMethod === 'Mixto' ? Number(mixedAmountCash) || 0 : undefined,
-        paymentMethod === 'Mixto' ? Number(mixedAmountQR) || 0 : undefined
+        paymentMethod === 'Mixto' ? Number(mixedAmountQR) || 0 : undefined,
+        undefined,
+        undefined,
+        discountReason.trim() || undefined
       );
 
       // Descontar inventario localmente para UI instantánea
@@ -379,9 +418,9 @@ const POS = () => {
             };
           }
         } else {
-          // Normal sealed product
-          const id = item.product.id;
-          const baseProd = modificationsMap[id] || item.product;
+          // Normal sealed product (or perfume sealed variation)
+          const id = productData.originalProductId || item.product.id;
+          const baseProd = modificationsMap[id] || products.find(p => p.id === id) || item.product;
           modificationsMap[id] = {
             ...baseProd,
             units: Math.max(0, baseProd.units - item.quantity)
@@ -402,7 +441,7 @@ const POS = () => {
             price: item.product.sellingPrice
           })),
           subtotal,
-          discount: Number(globalDiscount) || 0,
+          discount: discountVal,
           total,
           date: new Date(),
           paymentMethod,
@@ -415,6 +454,9 @@ const POS = () => {
       setCart([]);
       setClientName('');
       setGlobalDiscount('');
+      setDiscountReason('');
+      setDiscountWarning(null);
+      setAmountReceived('');
       setPaymentMethod('Cash');
       setMixedAmountQR('');
       setMixedAmountCash('');
@@ -481,7 +523,7 @@ const POS = () => {
                   const searchTerm = inputValue.trim();
                   // Find exact barcode match
                   const matchedProduct = products.find(p => p.barcode === searchTerm);
-                  if (matchedProduct && matchedProduct.units > 0) {
+                  if (matchedProduct && hasAvailableStock(matchedProduct)) {
                     addToCart(matchedProduct);
                     setInputValue('');
                   }
@@ -602,7 +644,7 @@ const POS = () => {
 
             <div>
               <label className="block text-[10px] lg:text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1">Método de Pago</label>
-              <div className="grid grid-cols-4 gap-2 lg:gap-2">
+              <div className={`grid ${ENABLE_QR_AUTO ? 'grid-cols-4' : 'grid-cols-3'} gap-2 lg:gap-2`}>
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('Cash')}
@@ -617,7 +659,10 @@ const POS = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setPaymentMethod('QR')}
+                  onClick={() => {
+                    setPaymentMethod('QR');
+                    setAmountReceived('');
+                  }}
                   className={`flex flex-row lg:flex-col items-center justify-center gap-1.5 lg:gap-1 py-2 lg:py-2 px-2 text-sm lg:text-xs font-medium border-2 lg:border rounded-xl lg:rounded-lg transition-all ${
                     paymentMethod === 'QR'
                       ? 'border-cyan-400 bg-cyan-50 text-cyan-700 shadow-sm'
@@ -627,19 +672,24 @@ const POS = () => {
                   <CreditCard className={`w-4 h-4 lg:w-5 lg:h-5 ${paymentMethod === 'QR' ? 'text-cyan-500' : 'text-slate-400'}`} />
                   <span>QR / Transf.</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setPaymentMethod('QR_AUTO')}
-                  className={`flex flex-row lg:flex-col items-center justify-center gap-1.5 lg:gap-1 py-2 lg:py-2 px-2 text-sm lg:text-xs font-medium border-2 lg:border rounded-xl lg:rounded-lg transition-all relative overflow-hidden ${
-                    paymentMethod === 'QR_AUTO'
-                      ? 'border-indigo-400 bg-indigo-50 text-indigo-700 shadow-sm'
-                      : 'border-slate-100 text-slate-600 hover:border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <QrCode className={`w-4 h-4 lg:w-5 lg:h-5 ${paymentMethod === 'QR_AUTO' ? 'text-indigo-500' : 'text-slate-400'}`} />
-                  <span>QR Auto</span>
-                  <span className="absolute -top-1 -right-1 bg-indigo-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-bl-lg">Beta</span>
-                </button>
+                {ENABLE_QR_AUTO && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod('QR_AUTO');
+                      setAmountReceived('');
+                    }}
+                    className={`flex flex-row lg:flex-col items-center justify-center gap-1.5 lg:gap-1 py-2 lg:py-2 px-2 text-sm lg:text-xs font-medium border-2 lg:border rounded-xl lg:rounded-lg transition-all relative overflow-hidden ${
+                      paymentMethod === 'QR_AUTO'
+                        ? 'border-indigo-400 bg-indigo-50 text-indigo-700 shadow-sm'
+                        : 'border-slate-100 text-slate-600 hover:border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <QrCode className={`w-4 h-4 lg:w-5 lg:h-5 ${paymentMethod === 'QR_AUTO' ? 'text-indigo-500' : 'text-slate-400'}`} />
+                    <span>QR Auto</span>
+                    <span className="absolute -top-1 -right-1 bg-indigo-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-bl-lg">Beta</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('Mixto')}
@@ -720,23 +770,125 @@ const POS = () => {
               <span className="font-semibold text-slate-700">Bs. {subtotal.toFixed(2)}</span>
             </div>
 
-            <div className="flex justify-between items-center text-slate-500 text-sm lg:text-xs">
-              <span className="font-medium">Descuento Global (Bs):</span>
-              <input
-                type="number"
-                min="0"
-                step="0.01"
-                placeholder="0.00"
-                value={globalDiscount}
-                onChange={(e) => setGlobalDiscount(e.target.value ? Number(e.target.value) : '')}
-                className="w-24 text-right px-2 py-1 bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-cyan-500 text-slate-700 font-semibold"
-              />
+            <div className="space-y-1.5">
+              <div className="flex justify-between items-center text-slate-500 text-sm lg:text-xs">
+                <span className="font-medium">
+                  Descuento Global (Bs){!isAdmin ? ` (máx. ${MAX_VENDOR_DISCOUNT})` : ''}:
+                </span>
+                <input
+                  type="number"
+                  min="0"
+                  max={!isAdmin ? MAX_VENDOR_DISCOUNT : undefined}
+                  step="0.01"
+                  placeholder="0.00"
+                  value={globalDiscount}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === '') {
+                      setGlobalDiscount('');
+                      setDiscountReason('');
+                      setDiscountWarning(null);
+                      return;
+                    }
+                    const numVal = Number(val);
+                    if (!isAdmin && numVal > MAX_VENDOR_DISCOUNT) {
+                      setGlobalDiscount(MAX_VENDOR_DISCOUNT);
+                      setDiscountWarning(`Máximo permitido para vendedores: Bs. ${MAX_VENDOR_DISCOUNT.toFixed(2)}`);
+                      showToast(`Los vendedores solo pueden aplicar descuentos de hasta Bs. ${MAX_VENDOR_DISCOUNT.toFixed(2)}`, 'error');
+                    } else {
+                      setGlobalDiscount(Math.max(0, numVal));
+                      setDiscountWarning(null);
+                      if (numVal <= 0) setDiscountReason('');
+                    }
+                  }}
+                  className="w-24 text-right px-2 py-1 bg-white border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-cyan-500 text-slate-700 font-semibold"
+                />
+              </div>
+
+              {discountWarning && (
+                <p className="text-[11px] text-amber-600 font-medium text-right">{discountWarning}</p>
+              )}
+
+              {(Number(globalDiscount) || 0) > 0 && (
+                <input
+                  type="text"
+                  maxLength={80}
+                  placeholder="Motivo del descuento (opcional)"
+                  value={discountReason}
+                  onChange={(e) => setDiscountReason(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:ring-cyan-500 focus:border-cyan-500 bg-slate-50 focus:bg-white text-slate-700"
+                />
+              )}
             </div>
 
             <div className="flex justify-between items-end pt-2 border-t border-slate-100">
               <span className="text-slate-500 font-medium text-sm lg:text-xs">Total a Pagar</span>
               <span className="text-3xl lg:text-2xl font-bold text-slate-900 tracking-tight">Bs. {total.toFixed(2)}</span>
             </div>
+
+            {cart.length > 0 && (paymentMethod === 'Cash' || (paymentMethod === 'Mixto' && cashDue > 0)) && (
+              <div className="pt-2 border-t border-slate-100 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-600">
+                    Monto recibido (Bs.):
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      placeholder={cashDue.toFixed(2)}
+                      value={amountReceived}
+                      onChange={(e) => setAmountReceived(e.target.value ? Number(e.target.value) : '')}
+                      className="w-24 text-right px-2 py-1 text-xs border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-cyan-500 text-slate-700 font-semibold"
+                    />
+                    {amountReceived !== '' && (
+                      <button
+                        type="button"
+                        onClick={() => setAmountReceived('')}
+                        className="text-[11px] text-slate-400 hover:text-slate-600 px-1"
+                        title="Limpiar monto recibido"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setAmountReceived(Number(cashDue.toFixed(2)))}
+                    className="px-2 py-1 text-[11px] font-medium bg-cyan-50 text-cyan-700 border border-cyan-200 rounded-md hover:bg-cyan-100 transition-colors"
+                  >
+                    Exacto
+                  </button>
+                  {[10, 20, 50, 100].map((bill) => (
+                    <button
+                      key={bill}
+                      type="button"
+                      onClick={() => setAmountReceived(Number(((Number(amountReceived) || 0) + bill).toFixed(2)))}
+                      className="px-2 py-1 text-[11px] font-medium bg-slate-100 text-slate-700 border border-slate-200 rounded-md hover:bg-slate-200 transition-colors"
+                    >
+                      +{bill}
+                    </button>
+                  ))}
+                </div>
+
+                {amountReceived !== '' && (
+                  <div className={`flex justify-between items-center text-xs font-semibold px-2.5 py-1.5 rounded-lg ${
+                    Number(amountReceived) >= cashDue
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-100'
+                      : 'bg-amber-50 text-amber-700 border border-amber-100'
+                  }`}>
+                    <span>{Number(amountReceived) >= cashDue ? 'Vuelto a entregar:' : 'Falta en efectivo:'}</span>
+                    <span>
+                      Bs. {Math.abs(Number(amountReceived) - cashDue).toFixed(2)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex gap-2">

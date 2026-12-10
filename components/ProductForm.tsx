@@ -9,6 +9,7 @@ import { getDecantConfig } from '../utils/decants';
 import { calculateDecantPrices } from '../utils/pricing';
 import { ref, uploadBytes, getDownloadURL, deleteObject } from 'firebase/storage';
 import { storage } from '../services/firebase';
+import { SHOW_OPENED_BOTTLE_UI } from '../utils/featureFlags';
 
 interface ProductFormProps {
   onAdd: (product: Omit<Product, 'id'>) => void;
@@ -664,7 +665,7 @@ export default function ProductForm({ onAdd, editingProduct, onCancelEdit }: Pro
         )}
       </div>
 
-      {categoryType === 'Perfumes' && (
+      {isAdmin && categoryType === 'Perfumes' && (
         <div className="bg-white p-4 md:p-5 rounded-xl shadow-sm border border-teal-100">
           <div className={`flex items-center justify-between ${hasDecants ? 'mb-4' : ''}`}>
             <h3 className="text-base font-semibold text-teal-900">Venta de Decants</h3>

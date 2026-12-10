@@ -5,6 +5,7 @@ import { TableVirtuoso, Virtuoso } from 'react-virtuoso';
 import { InventoryItem } from '../types';
 import {
   updateInventoryItem,
+  updateInventoryBarcode,
   deleteInventoryItem,
   syncAllToPublicCatalog,
   addProduct,
@@ -434,6 +435,20 @@ const Inventory = () => {
     if (!editItem) return;
 
     try {
+      if (!isAdmin) {
+        const nextBarcode = productData.barcode ?? '';
+        await updateInventoryBarcode(editItem.id, nextBarcode);
+        const updatedItem = {
+          ...editItem,
+          barcode: nextBarcode
+        };
+        setIsEditModalOpen(false);
+        setEditItem(null);
+        updateLocalInventoryItem(updatedItem);
+        showToast('Código de barras actualizado con éxito', 'success');
+        return;
+      }
+
       const { openedBottleMl: _legacyOpened, ...cleanEditItem } = editItem;
       const updatedItem = {
         ...cleanEditItem,

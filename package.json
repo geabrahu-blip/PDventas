@@ -8,7 +8,9 @@
     "build": "tsc -b && vite build",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "emulators:firestore": "npx -y firebase-tools@latest emulators:start --only firestore --config firebase.emulator.json --project demo-pieldivina",
+    "test:rules": "npx -y firebase-tools@latest emulators:exec --only firestore --config firebase.emulator.json --project demo-pieldivina \"npx vitest run --no-file-parallelism tests/firestore.rules.test.ts tests/etapa2_1.emulator.test.ts\""
   },
   "dependencies": {
     "@playwright/test": "^1.63.0",
@@ -28,6 +30,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",
+    "@firebase/rules-unit-testing": "^3.0.4",
     "@tailwindcss/vite": "^4.0.0",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",

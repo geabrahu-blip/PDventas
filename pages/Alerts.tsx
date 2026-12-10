@@ -6,6 +6,7 @@ import { getYesterdayDateString, getLocalDateString } from "../utils/dateUtils";
 import { useAuth } from "../context/AuthContext";
 import { useInventory } from "../context/InventoryContext";
 import { useToast } from "../context/ToastContext";
+import { SHOW_OPENED_BOTTLE_UI } from "../utils/featureFlags";
 
 export default function Alerts() {
   const { user, isAdmin } = useAuth();
@@ -65,7 +66,9 @@ export default function Alerts() {
           if (item.variationType === '5ml') currentStock = invItem.decants5ml || 0;
           if (item.variationType === '10ml') currentStock = invItem.decants10ml || 0;
           if (item.variationType === '30ml') currentStock = invItem.decants30ml || 0;
-          if (item.variationType === 'opened') currentStock = `${invItem.openedBottleMl || 0}ml`;
+          if (item.variationType === 'opened') {
+            currentStock = SHOW_OPENED_BOTTLE_UI ? `${invItem.openedBottleMl || 0}ml` : '-';
+          }
 
           return {
             ...item,
@@ -88,18 +91,26 @@ export default function Alerts() {
   }, [showToast, inventory]);
 
   useEffect(() => {
-    fetchAlerts(true);
-  }, [fetchAlerts]);
+    if (isAdmin) {
+      fetchAlerts(true);
+    }
+  }, [isAdmin, fetchAlerts]);
 
   useEffect(() => {
-    fetchSuggestions(suggestionsDate);
-  }, [fetchSuggestions, suggestionsDate]);
+    if (isAdmin) {
+      fetchSuggestions(suggestionsDate);
+    }
+  }, [isAdmin, fetchSuggestions, suggestionsDate]);
 
   const handleLoadMore = () => {
     if (!isLoadingMore && hasMore) {
       fetchAlerts(false);
     }
   };
+
+  if (!isAdmin) {
+    return <div className="p-4 text-center text-red-500">Acceso denegado</div>;
+  }
 
   if (loading) {
     return (
@@ -270,7 +281,7 @@ export default function Alerts() {
                       {item.brand && <span>{item.brand}</span>}
                       {item.brand && item.capacity && <span>•</span>}
                       {item.capacity && <span>{item.capacity}</span>}
-                      {item.variationType && item.variationType !== 'sealed' && (
+                      {item.variationType && item.variationType !== 'sealed' && (item.variationType !== 'opened' || SHOW_OPENED_BOTTLE_UI) && (
                          <span className="px-1.5 py-0.5 bg-slate-100 rounded text-slate-600 font-medium ml-1 border border-slate-200">
                            {item.variationType === 'opened' ? 'Abierto' : item.variationType}
                          </span>
