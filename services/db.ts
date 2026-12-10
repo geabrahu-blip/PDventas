@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   setDoc,
+  updateDoc,
   getDoc,
   getDocs,
   deleteDoc,
@@ -17,6 +18,7 @@ import {
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { Product, Store, Transfer, Sale, InventoryItem, User, PublicCatalogItem, KardexLog } from '../types';
+import { SYNC_PUBLIC_CATALOG_ON_SALE } from '../utils/featureFlags';
 
 // Helper to get a random ID when not provided
 const generateId = () => doc(collection(db, 'dummy')).id;
@@ -88,6 +90,8 @@ export const processPOSSale = async (
   await runTransaction(db, async (transaction) => {
     // 1. Verify stock for all items (All READS must come before any WRITES in a Firestore Transaction)
     const inventoryDocs = [];
+    const sealedPublicCatalogUpdates = new Map<string, { invData: InventoryItem; units: number }>();
+
     for (const item of items) {
       const inventoryRef = doc(db, 'inventory', item.productId);
       const inventoryDoc = await transaction.get(inventoryRef);
@@ -101,7 +105,8 @@ export const processPOSSale = async (
       let fieldToUpdate = 'units';
 
       if (!item.variationType || item.variationType === 'sealed') {
-        available = invData.units || 0;
+        const tracked = SYNC_PUBLIC_CATALOG_ON_SALE ? sealedPublicCatalogUpdates.get(item.productId) : undefined;
+        available = tracked ? tracked.units : (invData.units || 0);
       } else if (item.variationType === 'opened') {
         // Technically opened bottles are sold entirely, ignoring quantity. But let's check correctly
         available = (invData.openedBottleMl && invData.openedBottleMl > 0) ? 1 : 0;
@@ -123,6 +128,13 @@ export const processPOSSale = async (
 
       let newValue = available - item.quantity;
       if (item.variationType === 'opened') newValue = 0; // Remate sells all remaining ml
+
+      if (SYNC_PUBLIC_CATALOG_ON_SALE && (!item.variationType || item.variationType === 'sealed')) {
+        sealedPublicCatalogUpdates.set(item.productId, {
+          invData: { ...invData, id: item.productId },
+          units: newValue
+        });
+      }
 
       inventoryDocs.push({
         ref: inventoryRef,
@@ -154,6 +166,17 @@ export const processPOSSale = async (
         timestamp: now.getTime(),
         type: 'SALIDA'
       });
+    }
+
+    if (SYNC_PUBLIC_CATALOG_ON_SALE) {
+      for (const [prodId, state] of sealedPublicCatalogUpdates.entries()) {
+        const publicRef = doc(db, 'public_catalog', prodId);
+        if (state.units <= 0) {
+          transaction.delete(publicRef);
+        } else {
+          transaction.set(publicRef, buildPublicCatalogItem({ ...state.invData, id: prodId, units: state.units }));
+        }
+      }
     }
 
     // 3. Create or Update the Sale record
@@ -302,7 +325,8 @@ export const adjustProductStock = async (
       throw new Error("El producto no existe en el inventario.");
     }
 
-    const currentUnits = inventoryDoc.data().units || 0;
+    const invData = inventoryDoc.data() as InventoryItem;
+    const currentUnits = invData.units || 0;
     const newUnits = currentUnits + quantityChange;
 
     if (newUnits < 0) {
@@ -311,6 +335,15 @@ export const adjustProductStock = async (
 
     // Update stock
     transaction.update(inventoryRef, { units: newUnits });
+
+    if (SYNC_PUBLIC_CATALOG_ON_SALE) {
+      const publicRef = doc(db, 'public_catalog', productId);
+      if (newUnits <= 0) {
+        transaction.delete(publicRef);
+      } else {
+        transaction.set(publicRef, buildPublicCatalogItem({ ...invData, id: productId, units: newUnits }));
+      }
+    }
 
     // Create Kardex log
     transaction.set(kardexRef, {
@@ -608,6 +641,28 @@ export interface PaginatedResult {
   lastDoc: QueryDocumentSnapshot<DocumentData> | null;
 }
 
+// Pure builder for public_catalog document, strictly omitting private cost prices
+export const buildPublicCatalogItem = (item: InventoryItem): PublicCatalogItem => {
+  const publicItem: PublicCatalogItem = {
+    id: item.id,
+    productId: item.productId,
+    storeId: item.storeId,
+    units: item.units,
+    name: item.name,
+    brand: item.brand,
+    category: item.category,
+    gender: item.gender,
+    capacity: item.capacity,
+    categoryType: item.categoryType,
+    image: item.image,
+    sellingPrice: item.sellingPrice,
+    originalPrice: item.originalPrice,
+  };
+
+  // Safely strip any undefined properties to prevent Firebase "invalid-argument" crashes on older records
+  return JSON.parse(JSON.stringify(publicItem));
+};
+
 // Fetches inventory strictly from the server, 12 at a time, hiding sensitive data
 export const syncToPublicCatalog = async (item: InventoryItem, isDelete: boolean = false): Promise<void> => {
   const docRef = doc(db, 'public_catalog', item.id);
@@ -617,24 +672,7 @@ export const syncToPublicCatalog = async (item: InventoryItem, isDelete: boolean
     await deleteDoc(docRef);
   } else {
     // Otherwise, create or update the public catalog record, strictly omitting private cost prices
-    const publicItem: PublicCatalogItem = {
-      id: item.id,
-      productId: item.productId,
-      storeId: item.storeId,
-      units: item.units,
-      name: item.name,
-      brand: item.brand,
-      category: item.category,
-      gender: item.gender,
-      capacity: item.capacity,
-      categoryType: item.categoryType,
-      image: item.image,
-      sellingPrice: item.sellingPrice,
-      originalPrice: item.originalPrice,
-    };
-
-    // Safely strip any undefined properties to prevent Firebase "invalid-argument" crashes on older records
-    const sanitizedItem = JSON.parse(JSON.stringify(publicItem));
+    const sanitizedItem = buildPublicCatalogItem(item);
     await setDoc(docRef, sanitizedItem);
   }
 };
@@ -716,6 +754,10 @@ export const updateInventoryItem = async (item: InventoryItem): Promise<Inventor
   await setDoc(doc(db, 'inventory', item.id), sanitizedItem);
   await syncToPublicCatalog(sanitizedItem);
   return item;
+};
+
+export const updateInventoryBarcode = async (id: string, barcode: string): Promise<void> => {
+  await updateDoc(doc(db, 'inventory', id), { barcode });
 };
 
 export const deleteInventoryItem = async (id: string): Promise<void> => {
@@ -983,6 +1025,8 @@ export const cancelSale = async (saleId: string, items: { productId: string, nam
   await runTransaction(db, async (transaction) => {
     // 1. Verify all items exist and prepare writes (reads must be done first)
     const inventoryDocs = [];
+    const sealedPublicCatalogUpdates = new Map<string, { invData: InventoryItem; units: number }>();
+
     for (const item of items) {
       const inventoryRef = doc(db, 'inventory', item.productId);
       const inventoryDoc = await transaction.get(inventoryRef);
@@ -991,7 +1035,10 @@ export const cancelSale = async (saleId: string, items: { productId: string, nam
         const invData = inventoryDoc.data() as InventoryItem;
 
         let fieldToUpdate = 'units';
-        let currentValue = invData.units || 0;
+        const tracked = SYNC_PUBLIC_CATALOG_ON_SALE && (!item.variationType || item.variationType === 'sealed')
+          ? sealedPublicCatalogUpdates.get(item.productId)
+          : undefined;
+        let currentValue = tracked ? tracked.units : (invData.units || 0);
         let newValue = currentValue + item.quantity;
         let kardexQuantity = item.quantity;
 
@@ -1018,6 +1065,13 @@ export const cancelSale = async (saleId: string, items: { productId: string, nam
           currentValue = invData.decants30ml || 0;
           newValue = currentValue + item.quantity;
           kardexQuantity = 0;
+        }
+
+        if (SYNC_PUBLIC_CATALOG_ON_SALE && (!item.variationType || item.variationType === 'sealed')) {
+          sealedPublicCatalogUpdates.set(item.productId, {
+            invData: { ...invData, id: item.productId },
+            units: newValue
+          });
         }
 
         inventoryDocs.push({
@@ -1054,6 +1108,17 @@ export const cancelSale = async (saleId: string, items: { productId: string, nam
         timestamp: now.getTime(),
         type: 'ENTRADA'
       });
+    }
+
+    if (SYNC_PUBLIC_CATALOG_ON_SALE) {
+      for (const [prodId, state] of sealedPublicCatalogUpdates.entries()) {
+        const publicRef = doc(db, 'public_catalog', prodId);
+        if (state.units <= 0) {
+          transaction.delete(publicRef);
+        } else {
+          transaction.set(publicRef, buildPublicCatalogItem({ ...state.invData, id: prodId, units: state.units }));
+        }
+      }
     }
 
     // 3. Delete the Sale record

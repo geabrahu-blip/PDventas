@@ -2,6 +2,7 @@ import React, { memo } from 'react';
 import { Package } from 'lucide-react';
 import { InventoryItem } from '../types';
 import { getEffectiveOriginalPrice } from '../utils/pricing';
+import { ENABLE_OPENED_SALE } from '../utils/featureFlags';
 
 interface ProductCardProps {
   product: InventoryItem;
@@ -15,7 +16,7 @@ export const ProductCard = memo(({ product, cartQuantity, onAddToCart }: Product
       (product.decants5ml || 0) > 0 ||
       (product.decants10ml || 0) > 0 ||
       (product.decants30ml || 0) > 0 ||
-      (product.openedBottleMl || 0) > 0
+      (ENABLE_OPENED_SALE && (product.openedBottleMl || 0) > 0)
     );
   const availableStock = product.units - cartQuantity;
   const isOutOfStockForCart = availableStock <= 0 && !hasPerfumeVariationsStock;

@@ -3,7 +3,7 @@ import PrepareDecantsModal from '../components/inventory/PrepareDecantsModal';
 import React, { useState, useEffect, useCallback } from 'react';
 import { TableVirtuoso, Virtuoso } from 'react-virtuoso';
 import { InventoryItem } from '../types';
-import { updateInventoryItem, deleteInventoryItem, syncAllToPublicCatalog, addProduct, adjustProductStock, prepareDecants } from '../services/db';
+import { updateInventoryItem, updateInventoryBarcode, deleteInventoryItem, syncAllToPublicCatalog, addProduct, adjustProductStock, prepareDecants } from '../services/db';
 import { Package, Search, Trash2, Edit3, Plus, RefreshCw, Box, Loader2, Droplet, Barcode as BarcodeIcon } from 'lucide-react';
 import Barcode from 'react-barcode';
 import { useAuth } from '../context/AuthContext';
@@ -124,6 +124,20 @@ const Inventory = () => {
     if (!editItem) return;
 
     try {
+      if (!isAdmin) {
+        const nextBarcode = productData.barcode ?? '';
+        await updateInventoryBarcode(editItem.id, nextBarcode);
+        const updatedItem = {
+          ...editItem,
+          barcode: nextBarcode
+        };
+        setIsEditModalOpen(false);
+        setEditItem(null);
+        updateLocalInventoryItem(updatedItem);
+        showToast('Código de barras actualizado con éxito', 'success');
+        return;
+      }
+
       const updatedItem = {
         ...editItem,
         ...productData

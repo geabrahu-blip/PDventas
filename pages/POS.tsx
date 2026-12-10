@@ -11,6 +11,7 @@ import { Search, ShoppingCart, Plus, Minus, CreditCard, Banknote, Sparkles, Tras
 import { printReceipt } from '../utils/printReceipt';
 import { ProductCard } from '../components/ProductCard';
 import VariationModal from '../components/pos/VariationModal';
+import { ENABLE_OPENED_SALE } from '../utils/featureFlags';
 
 interface CartItem {
   product: InventoryItem;
@@ -197,7 +198,7 @@ const POS = () => {
         (p.decants5ml || 0) > 0 ||
         (p.decants10ml || 0) > 0 ||
         (p.decants30ml || 0) > 0 ||
-        (p.openedBottleMl || 0) > 0
+        (ENABLE_OPENED_SALE && (p.openedBottleMl || 0) > 0)
       );
     }
     return false;
@@ -247,7 +248,7 @@ const POS = () => {
         (product.decants5ml || 0) > 0 ||
         (product.decants10ml || 0) > 0 ||
         (product.decants30ml || 0) > 0 ||
-        (product.openedBottleMl || 0) > 0
+        (ENABLE_OPENED_SALE && (product.openedBottleMl || 0) > 0)
       );
 
     if (hasPerfumeVariations) {

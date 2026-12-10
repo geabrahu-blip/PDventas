@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { InventoryItem } from '../../types';
 import { X, ShoppingBag, Droplet, DollarSign } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
+import { ENABLE_OPENED_SALE } from '../../utils/featureFlags';
 
 interface VariationModalProps {
   product: InventoryItem;
@@ -34,7 +35,7 @@ export default function VariationModal({ product, isOpen, onClose, onAddToCart }
   };
 
   const hasDecants = product.hasDecants;
-  const hasOpenedBottle = (product.openedBottleMl || 0) > 0;
+  const hasOpenedBottle = ENABLE_OPENED_SALE && (product.openedBottleMl || 0) > 0;
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
