@@ -28,10 +28,14 @@ const SalesReport = () => {
     try {
       // Vendors strictly see their own sales from today
       if (!isAdmin) {
+        if (!user?.id) {
+          setSales([]);
+          return;
+        }
         const today = getLocalDateString();
-        const salesData = await getSales(today, today);
+        const salesData = await getSales(today, today, user.id);
         const filteredVendorSales = salesData.filter(
-          (sale) => sale.status !== 'PENDING_QR' && sale.userId === user?.id
+          (sale) => sale.status !== 'PENDING_QR' && sale.userId === user.id
         );
         setSales(filteredVendorSales);
         return;

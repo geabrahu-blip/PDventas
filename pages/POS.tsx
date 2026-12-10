@@ -11,7 +11,7 @@ import { Search, ShoppingCart, Plus, Minus, CreditCard, Banknote, Sparkles, Tras
 import { printReceipt } from '../utils/printReceipt';
 import { ProductCard } from '../components/ProductCard';
 import VariationModal from '../components/pos/VariationModal';
-import { ENABLE_OPENED_SALE } from '../utils/featureFlags';
+import { ENABLE_OPENED_SALE, ENABLE_QR_AUTO } from '../utils/featureFlags';
 
 interface CartItem {
   product: InventoryItem;
@@ -657,7 +657,7 @@ const POS = () => {
 
             <div>
               <label className="block text-[10px] lg:text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1">Método de Pago</label>
-              <div className="grid grid-cols-4 gap-2 lg:gap-2">
+              <div className={`grid ${ENABLE_QR_AUTO ? 'grid-cols-4' : 'grid-cols-3'} gap-2 lg:gap-2`}>
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('Cash')}
@@ -685,22 +685,24 @@ const POS = () => {
                   <CreditCard className={`w-4 h-4 lg:w-5 lg:h-5 ${paymentMethod === 'QR' ? 'text-cyan-500' : 'text-slate-400'}`} />
                   <span>QR / Transf.</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaymentMethod('QR_AUTO');
-                    setAmountReceived('');
-                  }}
-                  className={`flex flex-row lg:flex-col items-center justify-center gap-1.5 lg:gap-1 py-2 lg:py-2 px-2 text-sm lg:text-xs font-medium border-2 lg:border rounded-xl lg:rounded-lg transition-all relative overflow-hidden ${
-                    paymentMethod === 'QR_AUTO'
-                      ? 'border-indigo-400 bg-indigo-50 text-indigo-700 shadow-sm'
-                      : 'border-slate-100 text-slate-600 hover:border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <QrCode className={`w-4 h-4 lg:w-5 lg:h-5 ${paymentMethod === 'QR_AUTO' ? 'text-indigo-500' : 'text-slate-400'}`} />
-                  <span>QR Auto</span>
-                  <span className="absolute -top-1 -right-1 bg-indigo-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-bl-lg">Beta</span>
-                </button>
+                {ENABLE_QR_AUTO && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMethod('QR_AUTO');
+                      setAmountReceived('');
+                    }}
+                    className={`flex flex-row lg:flex-col items-center justify-center gap-1.5 lg:gap-1 py-2 lg:py-2 px-2 text-sm lg:text-xs font-medium border-2 lg:border rounded-xl lg:rounded-lg transition-all relative overflow-hidden ${
+                      paymentMethod === 'QR_AUTO'
+                        ? 'border-indigo-400 bg-indigo-50 text-indigo-700 shadow-sm'
+                        : 'border-slate-100 text-slate-600 hover:border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    <QrCode className={`w-4 h-4 lg:w-5 lg:h-5 ${paymentMethod === 'QR_AUTO' ? 'text-indigo-500' : 'text-slate-400'}`} />
+                    <span>QR Auto</span>
+                    <span className="absolute -top-1 -right-1 bg-indigo-500 text-white text-[8px] font-bold px-1.5 py-0.5 rounded-bl-lg">Beta</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setPaymentMethod('Mixto')}

@@ -973,8 +973,12 @@ export const getSalesSummaryByDate = async (dateStr: string): Promise<DailySales
   return summaryList.sort((a, b) => b.quantitySold - a.quantitySold);
 };
 
-export const getSales = async (startDateStr?: string, endDateStr?: string): Promise<Sale[]> => {
-  let q;
+export const getSales = async (startDateStr?: string, endDateStr?: string, userId?: string): Promise<Sale[]> => {
+  const constraints: any[] = [];
+
+  if (userId) {
+    constraints.push(where('userId', '==', userId));
+  }
 
   if (startDateStr && endDateStr) {
     // Treat dates as local time (YYYY-MM-DD)
@@ -984,26 +988,19 @@ export const getSales = async (startDateStr?: string, endDateStr?: string): Prom
     const startObj = new Date(startYear, startMonth - 1, startDay, 0, 0, 0, 0);
     const endObj = new Date(endYear, endMonth - 1, endDay, 23, 59, 59, 999);
 
-    q = query(
-      collection(db, 'sales'),
-      where('date', '>=', startObj.toISOString()),
-      where('date', '<=', endObj.toISOString())
-    );
+    constraints.push(where('date', '>=', startObj.toISOString()));
+    constraints.push(where('date', '<=', endObj.toISOString()));
   } else if (startDateStr) {
     // Fallback for single date (used by vendor view)
     const [year, month, day] = startDateStr.split('-').map(Number);
     const startDate = new Date(year, month - 1, day, 0, 0, 0, 0);
     const endDate = new Date(year, month - 1, day, 23, 59, 59, 999);
 
-    q = query(
-      collection(db, 'sales'),
-      where('date', '>=', startDate.toISOString()),
-      where('date', '<=', endDate.toISOString())
-    );
-  } else {
-    // All sales
-    q = query(collection(db, 'sales'));
+    constraints.push(where('date', '>=', startDate.toISOString()));
+    constraints.push(where('date', '<=', endDate.toISOString()));
   }
+
+  const q = query(collection(db, 'sales'), ...constraints);
 
   const querySnapshot = await getDocs(q);
   // Fix: explicitly inject the document ID into the returned object
