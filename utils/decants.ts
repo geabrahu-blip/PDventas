@@ -20,6 +20,7 @@ export type DecantCapableItem = Partial<Pick<
   | 'sellingPrice'
   | 'units'
   | 'name'
+  | 'hidden'
 >>;
 
 export interface DecantConfig {
@@ -99,6 +100,54 @@ export const getDecantStockForSize = (item: DecantCapableItem | null | undefined
   if (size === '5ml') return Number(item.decants5ml || 0);
   if (size === '10ml') return Number(item.decants10ml || 0);
   return Number(item.decants30ml || 0);
+};
+
+export interface DecantOption {
+  size: DecantSize;
+  stock: number;
+  price: number;
+}
+
+export const getEnabledDecants = (item: DecantCapableItem | null | undefined): DecantOption[] => {
+  if (!item || item.categoryType !== 'Perfumes') return [];
+  const sizes: DecantSize[] = ['5ml', '10ml', '30ml'];
+  return sizes
+    .filter((size) => isDecantSizeEnabled(item, size))
+    .map((size) => {
+      if (size === '5ml') {
+        return { size, stock: Number(item.decants5ml || 0), price: Number(item.decant5mlPrice || 0) };
+      }
+      if (size === '10ml') {
+        return { size, stock: Number(item.decants10ml || 0), price: Number(item.decant10mlPrice || 0) };
+      }
+      return { size, stock: Number(item.decants30ml || 0), price: Number(item.decant30mlPrice || 0) };
+    });
+};
+
+export const hasAnyEnabledDecant = (item: DecantCapableItem | null | undefined): boolean => {
+  return getEnabledDecants(item).length > 0;
+};
+
+export const getAvailableDecants = (item: DecantCapableItem | null | undefined): DecantOption[] => {
+  return getEnabledDecants(item).filter((d) => d.stock > 0);
+};
+
+export const isSealedAvailable = (item?: DecantCapableItem | null): boolean => {
+  if (!item) return false;
+  return Number(item.units ?? 0) > 0;
+};
+
+export const hasAvailableDecants = (item?: DecantCapableItem | null): boolean => {
+  return getAvailableDecants(item).length > 0;
+};
+
+export const hasRealAvailability = (item?: DecantCapableItem | null): boolean => {
+  return isSealedAvailable(item) || hasAvailableDecants(item);
+};
+
+export const isVisibleInPublicCatalog = (item?: DecantCapableItem | null): boolean => {
+  if (!item || item.hidden === true) return false;
+  return hasRealAvailability(item);
 };
 
 export const getTotalDecantsStock = (item?: DecantCapableItem | null): number => {

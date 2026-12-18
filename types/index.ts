@@ -28,6 +28,7 @@ export interface Product {
   categoryType?: string; // e.g., 'Skincare', 'Makeup'
   expirationDate?: string;
   barcode?: string;
+  hidden?: boolean;
 
   // Decants
   hasDecants?: boolean;
@@ -59,6 +60,7 @@ export interface InventoryItem {
   categoryType?: string;
   expirationDate?: string;
   barcode?: string;
+  hidden?: boolean;
   image: string;
   priceBs: number;
   wholesalePrice: number;
