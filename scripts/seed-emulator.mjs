@@ -151,12 +151,11 @@ const run = async () => {
       sellingPrice: 250,
     },
     {
-      id: 'demo-hidden-1',
-      productId: 'prod-hidden-1',
+      id: 'demo-agotado-1',
+      productId: 'prod-agotado-1',
       storeId: 'bodega',
-      units: 4,
-      hidden: true,
-      name: 'Producto Oculto Demo',
+      units: 0,
+      name: 'Producto Agotado Demo',
       brand: 'CeraVe',
       category: 'Crema',
       capacity: '50ml',
@@ -170,8 +169,9 @@ const run = async () => {
 
   for (const item of items) {
     await writeDoc('inventory', item.id, item);
-    if (!item.hidden) {
-      const { priceBs, wholesalePrice, hidden, ...pub } = item;
+    const hasStock = (item.units || 0) > 0 || (item.hasDecants && ((item.decants5ml || 0) > 0 || (item.decants10ml || 0) > 0 || (item.decants30ml || 0) > 0));
+    if (hasStock) {
+      const { priceBs, wholesalePrice, ...pub } = item;
       await writeDoc('public_catalog', item.id, pub);
     }
   }

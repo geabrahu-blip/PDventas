@@ -20,7 +20,6 @@ export type DecantCapableItem = Partial<Pick<
   | 'sellingPrice'
   | 'units'
   | 'name'
-  | 'hidden'
 >>;
 
 export interface DecantConfig {
@@ -146,7 +145,6 @@ export const hasRealAvailability = (item?: DecantCapableItem | null): boolean =>
 };
 
 export const isVisibleInPublicCatalog = (item?: DecantCapableItem | null): boolean => {
-  if (!item || item.hidden === true) return false;
   return hasRealAvailability(item);
 };
 

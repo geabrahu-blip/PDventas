@@ -23,7 +23,6 @@ rules_version = '2';
 //   - originalPrice: number (optional)
 //   - brand, category, gender, capacity, categoryType, expirationDate, barcode: string (optional)
 //   - hasDecants: bool (optional)
-//   - hidden: bool (optional)
 //   - decant5mlEnabled, decant10mlEnabled, decant30mlEnabled: bool (optional)
 //   - decants5ml, decant5mlPrice, decants10ml, decant10mlPrice,
 //     decants30ml, decant30mlPrice, openedBottleMl: number (optional)
@@ -32,7 +31,7 @@ rules_version = '2';
 // Document ID: {id} (matches inventory/{id})
 // Fields (publicly readable, MUST NOT contain priceBs, wholesalePrice, openedBottleMl, or barcode):
 //   - id, productId, storeId, name, image: string
-//   - units: number (>= 0; document requires real availability by sealed units or enabled decants, and hidden != true)
+//   - units: number (>= 0; document requires real availability by sealed units or enabled decants)
 //   - sellingPrice: number
 //   - originalPrice: number (optional)
 //   - brand, category, gender, capacity, categoryType: string (optional)
@@ -175,14 +174,13 @@ service cloud.firestore {
     }
 
     // Checks whether an inventory document is eligible to appear in public_catalog:
-    // not manually hidden and has either sealed units > 0 or at least one enabled
-    // decant presentation with stock > 0.
+    // has either sealed units > 0 or at least one enabled decant presentation
+    // with stock > 0.
     function hasRealPublicAvailability(inv) {
-      return inv.get('hidden', false) != true &&
-        (('units' in inv && inv.units is number && inv.units > 0) ||
-          hasAvailableDecantSize(inv, 'decant5mlEnabled', 'decants5ml') ||
-          hasAvailableDecantSize(inv, 'decant10mlEnabled', 'decants10ml') ||
-          hasAvailableDecantSize(inv, 'decant30mlEnabled', 'decants30ml'));
+      return ('units' in inv && inv.units is number && inv.units > 0) ||
+        hasAvailableDecantSize(inv, 'decant5mlEnabled', 'decants5ml') ||
+        hasAvailableDecantSize(inv, 'decant10mlEnabled', 'decants10ml') ||
+        hasAvailableDecantSize(inv, 'decant30mlEnabled', 'decants30ml');
     }
 
     // Validates public_catalog document written by a seller during processPOSSale

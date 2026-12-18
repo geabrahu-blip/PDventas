@@ -179,7 +179,7 @@ describe.runIf(hasEmulator)('Integración M1 + M2 + M3 — Firestore Emulator', 
     expect(getAvailableDecants(pubPerf).map((d) => d.size)).toEqual(['10ml']);
 
     // Verificar M1: ajuste admin y entrega aparecen en Movimientos, ventas POS quedan excluidas
-    const { adjustProductStock, createDelivery, getKardexLogs, toggleInventoryVisibility } = await import('../services/db');
+    const { adjustProductStock, createDelivery, getKardexLogs } = await import('../services/db');
     await adjustProductStock(seedSkincare.id, -1, '2026-12-18', 'Frasco dañado', 'sealed', ADMIN_USER);
     await createDelivery(
       [{ productId: seedSkincare.id, name: seedSkincare.name, categoryType: 'Skincare', variationType: 'sealed', quantity: 2 }],
@@ -198,10 +198,11 @@ describe.runIf(hasEmulator)('Integración M1 + M2 + M3 — Firestore Emulator', 
     expect(nonPos.length).toBe(2);
     expect(nonPos.every((l) => l.source === 'ADMIN_ADJUST' || l.source === 'DELIVERY')).toBe(true);
 
-    // Verificar M2: ocultar manualmente mantiene oculto aunque tenga stock
-    const currentSkin = (await getDoc(doc(activeDb, 'inventory', seedSkincare.id))).data() as InventoryItem;
-    await toggleInventoryVisibility(currentSkin, true);
+    // Verificar M2: al agotarse stock por ajuste desaparece automáticamente y al reingresar reaparece
+    await adjustProductStock(seedSkincare.id, -4, '2026-12-18', 'Ajuste total a cero', 'sealed', ADMIN_USER);
     expect((await getDoc(doc(activeDb, 'public_catalog', seedSkincare.id))).exists()).toBe(false);
+    await adjustProductStock(seedSkincare.id, 2, '2026-12-18', 'Reingreso automático', 'sealed', ADMIN_USER);
+    expect((await getDoc(doc(activeDb, 'public_catalog', seedSkincare.id))).exists()).toBe(true);
   });
 
   it('2. Flujo PENDING_QR -> PAID con descuento > Bs 20 guarda totales coherentes', async () => {

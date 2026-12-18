@@ -784,40 +784,13 @@ export const syncToPublicCatalog = async (item: InventoryItem, isDelete: boolean
   const docRef = doc(db, 'public_catalog', item.id);
 
   if (isDelete || !isVisibleInPublicCatalog(item)) {
-    // If it's deleted, manually hidden, or has no real availability, remove from public catalog
+    // If it's deleted or has no real availability, remove from public catalog
     await deleteDoc(docRef);
   } else {
     // Otherwise, create or update the public catalog record, strictly omitting private cost prices
     const sanitizedItem = buildPublicCatalogItem(item);
     await setDoc(docRef, sanitizedItem);
   }
-};
-
-export const toggleInventoryVisibility = async (
-  item: InventoryItem,
-  hidden: boolean
-): Promise<InventoryItem> => {
-  const { openedBottleMl: _legacyOpened, ...cleanItem } = item;
-  const updatedItem: InventoryItem = {
-    ...cleanItem,
-    hidden,
-  };
-  const sanitizedItem = JSON.parse(JSON.stringify(updatedItem));
-
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'inventory', item.id), sanitizedItem);
-
-  if (item.productId) {
-    const prodRef = doc(db, 'products', item.productId);
-    const prodSnap = await getDoc(prodRef);
-    if (prodSnap.exists()) {
-      batch.update(prodRef, { hidden });
-    }
-  }
-
-  await batch.commit();
-  await syncToPublicCatalog(sanitizedItem);
-  return sanitizedItem;
 };
 
 export const syncAllToPublicCatalog = async (): Promise<{ success: number; failed: number }> => {

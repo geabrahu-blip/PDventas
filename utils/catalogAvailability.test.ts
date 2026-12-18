@@ -84,16 +84,13 @@ describe('Disponibilidad real del catálogo (M2)', () => {
     expect(getAvailableDecants(perfume).map((d) => d.size)).toEqual(['5ml', '30ml']);
   });
 
-  it('respeta ocultamiento manual (hidden) independientemente del stock', () => {
-    const hiddenWithStock = makePerfume({ units: 5, decants5ml: 4, hidden: true });
-    expect(hasRealAvailability(hiddenWithStock)).toBe(true);
-    expect(isVisibleInPublicCatalog(hiddenWithStock)).toBe(false);
+  it('la visibilidad depende exclusivamente de la disponibilidad real (sin ocultamiento manual)', () => {
+    const legacyHiddenWithStock = { ...makePerfume({ units: 5, decants5ml: 4 }), hidden: true };
+    expect(hasRealAvailability(legacyHiddenWithStock)).toBe(true);
+    expect(isVisibleInPublicCatalog(legacyHiddenWithStock)).toBe(true);
 
-    const unhiddenWithStock = makePerfume({ units: 5, decants5ml: 4, hidden: false });
-    expect(isVisibleInPublicCatalog(unhiddenWithStock)).toBe(true);
-
-    const unhiddenNoStock = makePerfume({ units: 0, decants5ml: 0, decants10ml: 0, hidden: false });
-    expect(isVisibleInPublicCatalog(unhiddenNoStock)).toBe(false);
+    const noStock = makePerfume({ units: 0, decants5ml: 0, decants10ml: 0 });
+    expect(isVisibleInPublicCatalog(noStock)).toBe(false);
   });
 
   it('mantiene compatibilidad con documentos antiguos sin campo hidden ni flags por tamaño', () => {

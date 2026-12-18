@@ -12,7 +12,6 @@ const Inventory = lazy(() => import('./pages/Inventory'));
 const POS = lazy(() => import('./pages/POS'));
 const Users = lazy(() => import('./pages/Users'));
 const Alerts = lazy(() => import('./pages/Alerts'));
-const Entregas = lazy(() => import('./pages/Entregas'));
 const Movimientos = lazy(() => import('./pages/Movimientos'));
 
 function RouteFallback() {
@@ -40,7 +39,6 @@ function App() {
                 <Route path="/reports" element={<SalesReport />} />
                 <Route path="/users" element={<Users />} />
                 <Route path="/alerts" element={<Alerts />} />
-                <Route path="/entregas" element={<Entregas />} />
                 <Route path="/movimientos" element={<Movimientos />} />
               </Route>
               <Route path="*" element={<Navigate to="/catalogo" replace />} />

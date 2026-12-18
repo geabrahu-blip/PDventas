@@ -12,7 +12,6 @@ import {
   adjustProductStock,
   migrateAllPerfumesDecants,
   bulkToggleActiveDecantsSize,
-  toggleInventoryVisibility,
 } from '../services/db';
 import {
   DecantSize,
@@ -34,8 +33,6 @@ import {
   Droplet,
   Barcode as BarcodeIcon,
   Settings,
-  Eye,
-  EyeOff,
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
   SlidersHorizontal,
@@ -398,21 +395,6 @@ const Inventory = () => {
     } catch (error: any) {
       console.error('Error updating decants:', error);
       showToast(error.message || 'Error al actualizar decants', 'error');
-    }
-  }, [updateLocalInventoryItem, showToast]);
-
-  const handleToggleVisibility = useCallback(async (product: InventoryItem) => {
-    const nextHidden = product.hidden !== true;
-    try {
-      const saved = await toggleInventoryVisibility(product, nextHidden);
-      updateLocalInventoryItem(saved);
-      showToast(
-        nextHidden ? 'Producto ocultado del catálogo público' : 'Producto visible en el catálogo público',
-        'success'
-      );
-    } catch (error: any) {
-      console.error('Error toggling product visibility:', error);
-      showToast(error.message || 'Error al cambiar visibilidad en catálogo', 'error');
     }
   }, [updateLocalInventoryItem, showToast]);
 
@@ -893,20 +875,6 @@ const Inventory = () => {
                   <div className="flex items-center justify-center gap-2">
                     {isAdmin && (
                       <button
-                        onClick={() => handleToggleVisibility(product)}
-                        className={`inline-flex items-center p-1.5 rounded-md transition-colors ${
-                          product.hidden
-                            ? 'text-amber-600 bg-amber-50 hover:bg-amber-100'
-                            : 'text-gray-500 hover:bg-gray-100'
-                        }`}
-                        title={product.hidden ? 'Oculto en catálogo (clic para mostrar)' : 'Visible en catálogo (clic para ocultar)'}
-                      >
-                        {product.hidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    )}
-
-                    {isAdmin && (
-                      <button
                         onClick={() => handleOpenAdjust(product)}
                         className="inline-flex items-center p-1.5 text-blue-600 hover:bg-blue-50 rounded-md transition-colors"
                         title="Ajustar Stock (Kárdex)"
@@ -1008,20 +976,6 @@ const Inventory = () => {
                 </div>
 
                 <div className="flex items-center gap-2 pt-2 border-t border-gray-50">
-                  {isAdmin && (
-                    <button
-                      onClick={() => handleToggleVisibility(product)}
-                      className={`flex items-center justify-center min-w-[44px] min-h-[44px] rounded-lg transition-colors ${
-                        product.hidden
-                          ? 'bg-amber-50 text-amber-600 hover:bg-amber-100'
-                          : 'bg-gray-50 text-gray-500 hover:bg-gray-100'
-                      }`}
-                      title={product.hidden ? 'Oculto en catálogo (clic para mostrar)' : 'Ocultar del catálogo'}
-                    >
-                      {product.hidden ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  )}
-
                   {isAdmin && (
                     <button
                       onClick={() => handleOpenAdjust(product)}

@@ -229,28 +229,23 @@ describe.runIf(hasEmulator)('M2 Disponibilidad real del catálogo — Firestore 
     expect(pubSnap.exists()).toBe(false);
   });
 
-  it('4. Ocultar manualmente (hidden) retira de public_catalog y reactivar vuelve a publicar solo si hay stock', async () => {
+  it('4. Visibilidad automática: al agotarse desaparece sin borrar inventario y al reingresar stock reaparece automáticamente', async () => {
     activeDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
-    const { toggleInventoryVisibility, adjustProductStock } = await import('../services/db');
+    const { adjustProductStock } = await import('../services/db');
 
-    const hiddenItem = await toggleInventoryVisibility(seedSkincare, true);
-    expect(hiddenItem.hidden).toBe(true);
+    // Stock llega a 0 -> se retira automáticamente de public_catalog
+    await adjustProductStock(seedSkincare.id, -1, '2026-12-18', 'Ajuste por merma', 'sealed');
     let pubSnap = await getDoc(doc(activeDb, 'public_catalog', seedSkincare.id));
     expect(pubSnap.exists()).toBe(false);
 
-    // Inventario e imagen intactos
+    // Inventario e imagen siguen intactos en la base de datos
     const invSnap = await getDoc(doc(activeDb, 'inventory', seedSkincare.id));
-    expect(invSnap.data()?.units).toBe(1);
+    expect(invSnap.exists()).toBe(true);
+    expect(invSnap.data()?.units).toBe(0);
     expect(invSnap.data()?.image).toBe(seedSkincare.image);
 
-    // Ajuste de stock mientras está oculto NO lo publica
-    await adjustProductStock(seedSkincare.id, 2, '2026-12-18', 'Reposición', 'sealed');
-    pubSnap = await getDoc(doc(activeDb, 'public_catalog', seedSkincare.id));
-    expect(pubSnap.exists()).toBe(false);
-
-    // Al desactivar hidden con stock > 0 vuelve a publicarse
-    const refreshed = (await getDoc(doc(activeDb, 'inventory', seedSkincare.id))).data() as InventoryItem;
-    await toggleInventoryVisibility(refreshed, false);
+    // Al reingresar stock -> reaparece automáticamente sin acción manual
+    await adjustProductStock(seedSkincare.id, 3, '2026-12-18', 'Reposición', 'sealed');
     pubSnap = await getDoc(doc(activeDb, 'public_catalog', seedSkincare.id));
     expect(pubSnap.exists()).toBe(true);
     expect(pubSnap.data()?.units).toBe(3);
