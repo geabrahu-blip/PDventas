@@ -27,6 +27,7 @@ import {
   buildDecantMigrationPayload
 } from '../utils/decants';
 import { SYNC_PUBLIC_CATALOG_ON_SALE } from '../utils/featureFlags';
+import { validateAndNormalizeSaleTotals } from '../utils/discounts';
 
 // Helper to get a random ID when not provided
 const generateId = () => doc(collection(db, 'dummy')).id;
@@ -41,6 +42,7 @@ export const createPendingQRSale = async (
   userName?: string,
   discountReason?: string,
 ): Promise<string> => {
+  const normalizedTotals = validateAndNormalizeSaleTotals(subtotal, globalDiscount, total, items);
   const saleId = generateId();
   const saleRef = doc(db, 'sales', saleId);
   const now = new Date();
@@ -54,19 +56,20 @@ export const createPendingQRSale = async (
     userId: userId || null,
     userName: userName || null,
     items: normalizedItems,
-    subtotal: subtotal,
-    total: total,
-    discount: globalDiscount,
-    globalDiscount: globalDiscount,
+    subtotal: normalizedTotals.subtotal,
+    total: normalizedTotals.total,
+    discount: normalizedTotals.discount,
+    globalDiscount: normalizedTotals.discount,
+    discountPercent: normalizedTotals.discountPercent,
     paymentMethod: 'QR',
     amountCash: null,
-    amountQR: total,
+    amountQR: normalizedTotals.total,
     date: now.toISOString(),
     timestamp: now.getTime(),
     status: 'PENDING_QR' // Special status for Beta QR
   };
 
-  if (globalDiscount > 0 && discountReason && discountReason.trim()) {
+  if (normalizedTotals.discount > 0 && discountReason && discountReason.trim()) {
     pendingSaleData.discountReason = discountReason.trim();
   }
 
@@ -94,6 +97,7 @@ export const processPOSSale = async (
   manualConfirmation?: boolean,
   discountReason?: string
 ): Promise<void> => {
+  const normalizedTotals = validateAndNormalizeSaleTotals(subtotal, globalDiscount, total, items);
   const saleId = existingSaleId || generateId();
   const saleRef = doc(db, 'sales', saleId);
   const now = new Date();
@@ -195,10 +199,11 @@ export const processPOSSale = async (
       userId: userId || null,
       userName: userName || null,
       items: saleItemsToSave,
-      subtotal: subtotal,
-      total: total,
-      discount: globalDiscount, // Using alias as requested
-      globalDiscount: globalDiscount,
+      subtotal: normalizedTotals.subtotal,
+      total: normalizedTotals.total,
+      discount: normalizedTotals.discount, // Using alias as requested
+      globalDiscount: normalizedTotals.discount,
+      discountPercent: normalizedTotals.discountPercent,
       paymentMethod: paymentMethod === 'QR_AUTO' ? 'QR' : paymentMethod,
       amountCash: amountCash ?? null,
       amountQR: amountQR ?? null,
@@ -209,7 +214,7 @@ export const processPOSSale = async (
       saleData.manualConfirmation = true;
     }
 
-    if (globalDiscount > 0 && discountReason && discountReason.trim()) {
+    if (normalizedTotals.discount > 0 && discountReason && discountReason.trim()) {
       saleData.discountReason = discountReason.trim();
     }
 

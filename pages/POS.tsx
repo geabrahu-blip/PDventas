@@ -12,6 +12,7 @@ import { printReceipt } from '../utils/printReceipt';
 import { ProductCard } from '../components/ProductCard';
 import VariationModal from '../components/pos/VariationModal';
 import { hasAnyEnabledDecant } from '../utils/pricing';
+import { calculateDiscountPercent, roundCurrency } from '../utils/discounts';
 import { ENABLE_OPENED_SALE, ENABLE_QR_AUTO } from '../utils/featureFlags';
 
 interface CartItem {
@@ -23,9 +24,7 @@ const POS = () => {
   const { inventory: products, isLoading, updateMultipleLocalInventoryItems } = useInventory();
 
   const { showToast } = useToast();
-  const { user, isAdmin } = useAuth();
-
-  const MAX_VENDOR_DISCOUNT = 20;
+  const { user } = useAuth();
 
   const [inputValue, setInputValue] = useState('');
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -117,7 +116,7 @@ const POS = () => {
         saleItems,
         subtotal,
         total,
-        Number(globalDiscount) || 0,
+        discountAmount,
         'QR_AUTO',
         user?.id,
         user?.name,
@@ -232,10 +231,18 @@ const POS = () => {
     return cart.reduce((sum, item) => sum + (item.product.sellingPrice * item.quantity), 0);
   }, [cart]);
 
+  const discountAmount = useMemo(() => {
+    const raw = Number(globalDiscount) || 0;
+    return Math.min(Math.max(0, roundCurrency(raw)), roundCurrency(subtotal));
+  }, [globalDiscount, subtotal]);
+
+  const discountPercent = useMemo(() => {
+    return calculateDiscountPercent(subtotal, discountAmount) ?? 0;
+  }, [subtotal, discountAmount]);
+
   const total = useMemo(() => {
-    const discountAmount = Number(globalDiscount) || 0;
-    return Math.max(0, subtotal - discountAmount);
-  }, [subtotal, globalDiscount]);
+    return Math.max(0, roundCurrency(subtotal - discountAmount));
+  }, [subtotal, discountAmount]);
 
   const cashDue = useMemo(() => {
     if (paymentMethod === 'Cash') return total;
@@ -337,11 +344,16 @@ const POS = () => {
       return;
     }
 
-    const discountVal = Number(globalDiscount) || 0;
-    if (!isAdmin && discountVal > MAX_VENDOR_DISCOUNT) {
-      showToast(`Los vendedores solo pueden aplicar descuentos de hasta Bs. ${MAX_VENDOR_DISCOUNT.toFixed(2)}`, 'error');
+    const rawDiscount = Number(globalDiscount) || 0;
+    if (rawDiscount < 0) {
+      showToast('El descuento global no puede ser negativo', 'error');
       return;
     }
+    if (rawDiscount > subtotal) {
+      showToast(`El descuento no puede superar el subtotal (Bs. ${subtotal.toFixed(2)})`, 'error');
+      return;
+    }
+    const discountVal = roundCurrency(rawDiscount);
 
     if (paymentMethod === 'Mixto') {
       const qrAmt = Number(mixedAmountQR) || 0;
@@ -778,13 +790,18 @@ const POS = () => {
 
             <div className="space-y-1.5">
               <div className="flex justify-between items-center text-slate-500 text-sm lg:text-xs">
-                <span className="font-medium">
-                  Descuento Global (Bs){!isAdmin ? ` (máx. ${MAX_VENDOR_DISCOUNT})` : ''}:
+                <span className="font-medium flex items-center gap-1.5">
+                  Descuento Global (Bs):
+                  {discountAmount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                      -{discountPercent.toFixed(1)}%
+                    </span>
+                  )}
                 </span>
                 <input
                   type="number"
                   min="0"
-                  max={!isAdmin ? MAX_VENDOR_DISCOUNT : undefined}
+                  max={subtotal > 0 ? subtotal : undefined}
                   step="0.01"
                   placeholder="0.00"
                   value={globalDiscount}
@@ -797,12 +814,16 @@ const POS = () => {
                       return;
                     }
                     const numVal = Number(val);
-                    if (!isAdmin && numVal > MAX_VENDOR_DISCOUNT) {
-                      setGlobalDiscount(MAX_VENDOR_DISCOUNT);
-                      setDiscountWarning(`Máximo permitido para vendedores: Bs. ${MAX_VENDOR_DISCOUNT.toFixed(2)}`);
-                      showToast(`Los vendedores solo pueden aplicar descuentos de hasta Bs. ${MAX_VENDOR_DISCOUNT.toFixed(2)}`, 'error');
+                    if (Number.isNaN(numVal) || numVal < 0) {
+                      setGlobalDiscount(0);
+                      setDiscountWarning('El descuento no puede ser negativo');
+                      return;
+                    }
+                    if (numVal > subtotal) {
+                      setGlobalDiscount(roundCurrency(subtotal));
+                      setDiscountWarning(`Máximo permitido: subtotal (Bs. ${subtotal.toFixed(2)})`);
                     } else {
-                      setGlobalDiscount(Math.max(0, numVal));
+                      setGlobalDiscount(numVal);
                       setDiscountWarning(null);
                       if (numVal <= 0) setDiscountReason('');
                     }
@@ -811,18 +832,25 @@ const POS = () => {
                 />
               </div>
 
+              {discountAmount > 0 && (
+                <div className="flex justify-between items-center px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs">
+                  <span className="font-semibold">Descuento aplicado ({discountPercent.toFixed(1)}%)</span>
+                  <span className="font-bold">- Bs. {discountAmount.toFixed(2)}</span>
+                </div>
+              )}
+
               {discountWarning && (
                 <p className="text-[11px] text-amber-600 font-medium text-right">{discountWarning}</p>
               )}
 
-              {(Number(globalDiscount) || 0) > 0 && (
+              {discountAmount > 0 && (
                 <input
                   type="text"
-                  maxLength={80}
-                  placeholder="Motivo del descuento (opcional)"
+                  maxLength={120}
+                  placeholder="Detalle o motivo (ej. Promoción de decants)"
                   value={discountReason}
                   onChange={(e) => setDiscountReason(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg focus:ring-cyan-500 focus:border-cyan-500 bg-slate-50 focus:bg-white text-slate-700"
+                  className="w-full px-2.5 py-1.5 text-xs border border-amber-200 rounded-lg focus:ring-amber-500 focus:border-amber-500 bg-amber-50/40 focus:bg-white text-slate-700"
                 />
               )}
             </div>

@@ -48,8 +48,9 @@ rules_version = '2';
 //   - userId: string (seller's Firebase Auth UID)
 //   - userName, discountReason: string (optional)
 //   - items: list of SaleItem maps
-//   - subtotal, total: number
-//   - globalDiscount, discount: number (optional, 0..20 for sellers)
+//   - subtotal, total: number (>= 0; total == subtotal - discount within ±0.01)
+//   - globalDiscount, discount: number (required for sellers; 0 <= discount <= subtotal, discount == globalDiscount)
+//   - discountPercent: number (optional, 0..100)
 //   - paymentMethod: string ('Cash' | 'QR' | 'Mixto')
 //   - amountCash, amountQR, timestamp: number (optional/nullable)
 //   - status: string ('PENDING_QR' | 'PAID')
@@ -239,10 +240,25 @@ service cloud.firestore {
         !hasRealPublicAvailability(getAfter(invPath).data);
     }
 
-    // Validates seller discount bounds (0..20) on both create and update.
+    // Validates seller free global discounts with strict mathematical coherence on both create and update.
     function isValidSellerSaleDiscounts(data) {
-      return (!('globalDiscount' in data) || (data.globalDiscount is number && data.globalDiscount >= 0 && data.globalDiscount <= 20)) &&
-        (!('discount' in data) || (data.discount is number && data.discount >= 0 && data.discount <= 20));
+      return 'subtotal' in data &&
+        data.subtotal is number &&
+        data.subtotal >= 0 &&
+        'total' in data &&
+        data.total is number &&
+        data.total >= 0 &&
+        'globalDiscount' in data &&
+        data.globalDiscount is number &&
+        data.globalDiscount >= 0 &&
+        data.globalDiscount <= data.subtotal &&
+        'discount' in data &&
+        data.discount is number &&
+        data.discount == data.globalDiscount &&
+        data.total >= data.subtotal - data.globalDiscount - 0.01 &&
+        data.total <= data.subtotal - data.globalDiscount + 0.01 &&
+        (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100)) &&
+        (!('discountReason' in data) || (data.discountReason is string && data.discountReason.size() <= 160));
     }
 
     // ===============================================================

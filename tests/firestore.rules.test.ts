@@ -299,21 +299,43 @@ describe.runIf(hasEmulator)('Firestore Security Rules (demo-pieldivina Emulator)
       expect(snap.size).toBe(1);
     });
 
-    it('NO puede crear venta con globalDiscount > 20 ni con userId ajeno', async () => {
+    it('NO puede crear venta con descuento incoherente/negativo/mayor al subtotal ni con userId ajeno', async () => {
       const db = testEnv.authenticatedContext(SELLER_1_UID).firestore();
       await assertFails(
-        setDoc(doc(db, 'sales', 'sale-bad-disc'), {
+        setDoc(doc(db, 'sales', 'sale-bad-disc-neg'), {
           userId: SELLER_1_UID,
           status: 'PAID',
-          globalDiscount: 25,
-          discount: 25,
-          total: 125,
+          subtotal: 150,
+          globalDiscount: -5,
+          discount: -5,
+          total: 155,
+        })
+      );
+      await assertFails(
+        setDoc(doc(db, 'sales', 'sale-bad-disc-over'), {
+          userId: SELLER_1_UID,
+          status: 'PAID',
+          subtotal: 150,
+          globalDiscount: 200,
+          discount: 200,
+          total: 0,
+        })
+      );
+      await assertFails(
+        setDoc(doc(db, 'sales', 'sale-bad-total'), {
+          userId: SELLER_1_UID,
+          status: 'PAID',
+          subtotal: 150,
+          globalDiscount: 0,
+          discount: 0,
+          total: 50,
         })
       );
       await assertFails(
         setDoc(doc(db, 'sales', 'sale-foreign'), {
           userId: SELLER_2_UID,
           status: 'PAID',
+          subtotal: 150,
           globalDiscount: 0,
           discount: 0,
           total: 150,
@@ -345,15 +367,18 @@ describe.runIf(hasEmulator)('Firestore Security Rules (demo-pieldivina Emulator)
         setDoc(doc(db, 'sales', 'sale-own-paid'), {
           userId: SELLER_1_UID,
           status: 'PAID',
-          globalDiscount: 20,
-          discount: 20,
-          total: 130,
+          subtotal: 150,
+          globalDiscount: 50,
+          discount: 50,
+          discountPercent: 33.33,
+          total: 100,
         })
       );
       await assertSucceeds(
         setDoc(doc(db, 'sales', 'sale-own-pending'), {
           userId: SELLER_1_UID,
           status: 'PENDING_QR',
+          subtotal: 150,
           globalDiscount: 0,
           discount: 0,
           total: 150,
@@ -369,6 +394,7 @@ describe.runIf(hasEmulator)('Firestore Security Rules (demo-pieldivina Emulator)
         setDoc(doc(db, 'sales', 'sale-own-cancel'), {
           userId: SELLER_1_UID,
           status: 'PENDING_QR',
+          subtotal: 150,
           globalDiscount: 0,
           discount: 0,
           total: 150,

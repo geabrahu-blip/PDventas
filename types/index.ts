@@ -155,6 +155,7 @@ export interface Sale {
   total: number; // subtotal minus discount
   globalDiscount?: number; // amount of discount applied to the total
   discount?: number; // Alias for globalDiscount used for legacy compat or strict mapping
+  discountPercent?: number; // Equivalent percentage (0..100) relative to subtotal
   discountReason?: string;
   paymentMethod: 'Cash' | 'QR' | 'Mixto';
   amountCash?: number;

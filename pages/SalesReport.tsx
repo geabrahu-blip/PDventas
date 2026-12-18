@@ -9,6 +9,7 @@ import { getLocalDateString, getYesterdayDateString, getThisWeekRange, getThisMo
 import { useInventory } from '../context/InventoryContext';
 import { printReceipt } from '../utils/printReceipt';
 import { calculateSalesByCategory } from '../utils/salesByCategory';
+import { resolveSaleDiscountInfo } from '../utils/discounts';
 
 const SalesReport = () => {
   const { showToast } = useToast();
@@ -276,7 +277,18 @@ const SalesReport = () => {
       )}
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {(() => {
+        const totalDiscountsAmount = sales.reduce((sum, s) => {
+          const info = resolveSaleDiscountInfo(s);
+          return sum + (info.discount && info.discount > 0 ? info.discount : 0);
+        }, 0);
+        const discountedSalesCount = sales.filter((s) => {
+          const info = resolveSaleDiscountInfo(s);
+          return info.discount !== null && info.discount > 0;
+        }).length;
+
+        return (
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-200 flex flex-col items-center justify-center text-center">
           <p className="text-sm font-semibold text-gray-700 flex items-center gap-2">
              Total Ventas QR
@@ -301,6 +313,17 @@ const SalesReport = () => {
             {sales.length}
           </p>
         </div>
+        <div className="bg-amber-50/70 p-6 rounded-2xl shadow-sm border border-amber-200 flex flex-col items-center justify-center text-center">
+          <p className="text-sm font-semibold text-amber-800 flex items-center gap-2">
+             Total Descuentos
+          </p>
+          <p className="text-2xl font-bold text-amber-700 mt-2">
+            Bs. {totalDiscountsAmount.toFixed(2)}
+          </p>
+          <p className="text-xs text-amber-700/80 mt-1">
+            {discountedSalesCount} venta(s) con desc.
+          </p>
+        </div>
         <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-200 flex flex-col items-center justify-center text-center">
           <p className="text-sm font-semibold text-gray-700 flex items-center gap-2">
              Total Neto
@@ -310,6 +333,8 @@ const SalesReport = () => {
           </p>
         </div>
       </div>
+        );
+      })()}
 
       {/* Category Breakdown */}
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
@@ -361,39 +386,41 @@ const SalesReport = () => {
           <table className="w-full text-sm text-left">
             <thead className="bg-gray-50 text-gray-600 font-medium border-b border-gray-200">
               <tr>
-                <th className="px-6 py-4">Fecha y Hora</th>
-                <th className="px-6 py-4">Sucursal</th>
-                <th className="px-6 py-4">Vendedor</th>
-                <th className="px-6 py-4">Cliente</th>
-                <th className="px-6 py-4">Productos</th>
-                <th className="px-6 py-4">Pago</th>
-                <th className="px-6 py-4 text-right">Total</th>
-                <th className="px-6 py-4 text-center">Acciones</th>
+                <th className="px-4 py-4">Fecha y Hora</th>
+                <th className="px-4 py-4">Vendedor</th>
+                <th className="px-4 py-4">Cliente</th>
+                <th className="px-4 py-4">Productos</th>
+                <th className="px-4 py-4">Pago</th>
+                <th className="px-4 py-4 text-right">Subtotal</th>
+                <th className="px-4 py-4 text-right">Descuento</th>
+                <th className="px-4 py-4">Motivo</th>
+                <th className="px-4 py-4 text-right">Total cobrado</th>
+                <th className="px-4 py-4 text-center">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-200">
-              {sales.map((sale) => (
-                <tr key={sale.id} className="hover:bg-gray-50">
-                  <td className="px-6 py-4 whitespace-nowrap text-gray-500">
+              {sales.map((sale) => {
+                const discountInfo = resolveSaleDiscountInfo(sale);
+                const hasDiscount = discountInfo.discount !== null && discountInfo.discount > 0;
+                return (
+                <tr key={sale.id} className={`hover:bg-gray-50 ${hasDiscount ? 'bg-amber-50/30' : ''}`}>
+                  <td className="px-4 py-4 whitespace-nowrap text-gray-500 text-xs">
                     {new Date(sale.date).toLocaleString()}
                   </td>
-                  <td className="px-6 py-4 font-medium text-gray-900">
-                    Bodega Central
+                  <td className="px-4 py-4 text-gray-600">
+                    {sale.userName || '—'}
                   </td>
-                  <td className="px-6 py-4 text-gray-600">
-                    {sale.userName || 'N/A'}
-                  </td>
-                  <td className="px-6 py-4 text-gray-600">
+                  <td className="px-4 py-4 text-gray-600">
                     {sale.clientName}
                   </td>
-                  <td className="px-6 py-4 text-gray-500 text-xs">
+                  <td className="px-4 py-4 text-gray-500 text-xs">
                     <ul className="list-disc list-inside">
                       {sale.items.map((item, idx) => (
                         <li key={idx}>{item.quantity}x {item.name}</li>
                       ))}
                     </ul>
                   </td>
-                  <td className="px-6 py-4">
+                  <td className="px-4 py-4">
                     <div className="flex flex-col gap-1 items-start">
                       <span className={`px-2 py-1 rounded-full text-xs font-medium ${
                         sale.paymentMethod === 'QR' ? 'bg-purple-100 text-purple-800' :
@@ -409,10 +436,34 @@ const SalesReport = () => {
                       )}
                     </div>
                   </td>
-                  <td className="px-6 py-4 text-right font-bold text-teal-600">
-                    Bs. {(sale.total || 0).toFixed(2)}
+                  <td className="px-4 py-4 text-right text-gray-600 whitespace-nowrap">
+                    {discountInfo.subtotal !== null ? `Bs. ${discountInfo.subtotal.toFixed(2)}` : '—'}
                   </td>
-                  <td className="px-6 py-4 text-center">
+                  <td className="px-4 py-4 text-right whitespace-nowrap">
+                    {discountInfo.discount === null ? (
+                      <span className="text-gray-400">—</span>
+                    ) : hasDiscount ? (
+                      <div className="inline-flex flex-col items-end">
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold text-xs">
+                          -Bs. {discountInfo.discount.toFixed(2)}
+                        </span>
+                        <span className="text-[11px] text-amber-700 font-medium mt-0.5">
+                          {discountInfo.discountPercent !== null
+                            ? `${discountInfo.discountPercent.toFixed(1)}%`
+                            : '—'}
+                        </span>
+                      </div>
+                    ) : (
+                      <span className="text-gray-400 text-xs">Bs. 0.00</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-4 text-xs text-gray-600 max-w-[180px] break-words">
+                    {discountInfo.reason || '—'}
+                  </td>
+                  <td className="px-4 py-4 text-right font-bold text-teal-600 whitespace-nowrap">
+                    Bs. {discountInfo.total.toFixed(2)}
+                  </td>
+                  <td className="px-4 py-4 text-center">
                     <div className="flex items-center justify-center gap-1">
                       {sale.status !== 'PENDING_QR' && (
                         <button
@@ -435,10 +486,11 @@ const SalesReport = () => {
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
               {sales.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="px-6 py-8 text-center text-gray-500">
+                  <td colSpan={10} className="px-6 py-8 text-center text-gray-500">
                     No se encontraron ventas para los filtros seleccionados.
                   </td>
                 </tr>
