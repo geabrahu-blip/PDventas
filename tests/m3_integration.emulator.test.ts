@@ -259,5 +259,44 @@ describe.runIf(hasEmulator)('Integración M1 + M2 + M3 — Firestore Emulator', 
         total: 0,
       })
     );
+
+    // discountPercent falsificado (100/1000 = 10%, no 90%)
+    await assertFails(
+      setDoc(doc(sellerDb, 'sales', 'hack-percent'), {
+        userId: SELLER_UID,
+        status: 'PAID',
+        subtotal: 1000,
+        discount: 100,
+        globalDiscount: 100,
+        discountPercent: 90,
+        total: 900,
+      })
+    );
+
+    // Alterar monto en transición PENDING_QR -> PAID
+    await setDoc(doc(sellerDb, 'sales', 'qr-pending-lock'), {
+      userId: SELLER_UID,
+      status: 'PENDING_QR',
+      subtotal: 500,
+      discount: 0,
+      globalDiscount: 0,
+      discountPercent: 0,
+      total: 500,
+    });
+    await assertFails(
+      setDoc(
+        doc(sellerDb, 'sales', 'qr-pending-lock'),
+        {
+          userId: SELLER_UID,
+          status: 'PAID',
+          subtotal: 500,
+          discount: 400,
+          globalDiscount: 400,
+          discountPercent: 80,
+          total: 100,
+        },
+        { merge: true }
+      )
+    );
   });
 });

@@ -257,7 +257,7 @@ service cloud.firestore {
         data.discount == data.globalDiscount &&
         data.total >= data.subtotal - data.globalDiscount - 0.01 &&
         data.total <= data.subtotal - data.globalDiscount + 0.01 &&
-        (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100)) &&
+        (!('discountPercent' in data) || (data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100 && (data.subtotal == 0 ? data.discountPercent == 0 : (data.discountPercent * data.subtotal >= data.globalDiscount * 100 - data.subtotal * 0.1 && data.discountPercent * data.subtotal <= data.globalDiscount * 100 + data.subtotal * 0.1)))) &&
         (!('discountReason' in data) || (data.discountReason is string && data.discountReason.size() <= 160));
     }
 
@@ -316,6 +316,10 @@ service cloud.firestore {
         resource.data.status == 'PENDING_QR' &&
         'status' in request.resource.data &&
         request.resource.data.status == 'PAID' &&
+        request.resource.data.subtotal == resource.data.subtotal &&
+        request.resource.data.discount == resource.data.discount &&
+        request.resource.data.globalDiscount == resource.data.globalDiscount &&
+        request.resource.data.total == resource.data.total &&
         isValidSellerSaleDiscounts(request.resource.data)
       );
       allow delete: if isAdmin() || (
