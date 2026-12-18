@@ -8,11 +8,12 @@ import { useAuth } from '../context/AuthContext';
 import { getLocalDateString, getYesterdayDateString, getThisWeekRange, getThisMonthRange } from '../utils/dateUtils';
 import { useInventory } from '../context/InventoryContext';
 import { printReceipt } from '../utils/printReceipt';
+import { calculateSalesByCategory } from '../utils/salesByCategory';
 
 const SalesReport = () => {
   const { showToast } = useToast();
   const { user, isAdmin } = useAuth();
-  const { refreshInventory } = useInventory();
+  const { inventory, refreshInventory } = useInventory();
   const [sales, setSales] = useState<Sale[]>([]);
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
@@ -151,6 +152,11 @@ const SalesReport = () => {
     if (sale.paymentMethod === 'Mixto' && sale.amountQR) return sum + sale.amountQR;
     return sum;
   }, 0);
+
+  const categoryReport = useMemo(
+    () => calculateSalesByCategory(sales, inventory, !isAdmin ? user?.id : undefined),
+    [sales, inventory, isAdmin, user?.id]
+  );
 
   // Used to display the header dynamically
   const displayTitle = useMemo(() => {
@@ -302,6 +308,38 @@ const SalesReport = () => {
           <p className="text-2xl font-bold text-gray-900 mt-2">
             Bs. {(totalSalesAmount || 0).toFixed(2)}
           </p>
+        </div>
+      </div>
+
+      {/* Category Breakdown */}
+      <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
+        <div className="bg-slate-50 px-6 py-3 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+          <h2 className="font-semibold text-gray-800">Por categoría</h2>
+          <p className="text-xs text-gray-500">En pagos mixtos el reparto es proporcional</p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm text-left">
+            <thead className="bg-gray-50 text-gray-600 font-medium border-b border-gray-200">
+              <tr>
+                <th className="px-6 py-3">Categoría</th>
+                <th className="px-6 py-3 text-right">Efectivo</th>
+                <th className="px-6 py-3 text-right">QR</th>
+                <th className="px-6 py-3 text-right">Total</th>
+                <th className="px-6 py-3 text-right">Cantidad de ítems</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-200">
+              {categoryReport.rows.map((row) => (
+                <tr key={row.category} className="hover:bg-gray-50">
+                  <td className="px-6 py-3 font-medium text-gray-900">{row.category}</td>
+                  <td className="px-6 py-3 text-right text-gray-700">Bs. {row.cash.toFixed(2)}</td>
+                  <td className="px-6 py-3 text-right text-gray-700">Bs. {row.qr.toFixed(2)}</td>
+                  <td className="px-6 py-3 text-right font-semibold text-gray-900">Bs. {row.total.toFixed(2)}</td>
+                  <td className="px-6 py-3 text-right text-gray-700">{row.itemCount}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       </div>
 

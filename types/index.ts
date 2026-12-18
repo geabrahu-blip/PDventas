@@ -139,6 +139,7 @@ export interface SaleItem {
   price: number;
   subtotal: number;
   variationType?: 'sealed' | '5ml' | '10ml' | '30ml' | 'opened';
+  categoryType?: string;
 }
 
 export interface Sale {

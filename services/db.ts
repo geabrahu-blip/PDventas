@@ -17,7 +17,7 @@ import {
   runTransaction
 } from 'firebase/firestore';
 import { db } from './firebase';
-import { Product, Store, Transfer, Sale, InventoryItem, User, PublicCatalogItem, KardexLog } from '../types';
+import { Product, Store, Transfer, Sale, SaleItem, InventoryItem, User, PublicCatalogItem, KardexLog } from '../types';
 import {
   DecantSize,
   getDecantConfig,
@@ -32,7 +32,7 @@ const generateId = () => doc(collection(db, 'dummy')).id;
 
 export const createPendingQRSale = async (
   clientName: string,
-  items: { productId: string, name: string, quantity: number, price: number, subtotal: number, variationType?: 'sealed' | '5ml' | '10ml' | '30ml' | 'opened' }[],
+  items: SaleItem[],
   subtotal: number,
   total: number,
   globalDiscount: number,
@@ -43,13 +43,16 @@ export const createPendingQRSale = async (
   const saleId = generateId();
   const saleRef = doc(db, 'sales', saleId);
   const now = new Date();
+  const normalizedItems: SaleItem[] = items.map(({ categoryType, ...rest }) =>
+    categoryType ? { ...rest, categoryType } : rest
+  );
 
   const pendingSaleData: Record<string, any> = {
     storeId: 'bodega',
     clientName: clientName || 'Cliente Ocasional',
     userId: userId || null,
     userName: userName || null,
-    items: items,
+    items: normalizedItems,
     subtotal: subtotal,
     total: total,
     discount: globalDiscount,
@@ -77,7 +80,7 @@ export const cancelPendingQRSale = async (saleId: string): Promise<void> => {
 
 export const processPOSSale = async (
   clientName: string,
-  items: { productId: string, name: string, quantity: number, price: number, subtotal: number, variationType?: 'sealed' | '5ml' | '10ml' | '30ml' | 'opened' }[],
+  items: SaleItem[],
   subtotal: number,
   total: number,
   globalDiscount: number,
@@ -97,6 +100,7 @@ export const processPOSSale = async (
   await runTransaction(db, async (transaction) => {
     // 1. Verify stock for all items (All READS must come before any WRITES in a Firestore Transaction)
     const inventoryDocs = [];
+    const saleItemsToSave: SaleItem[] = [];
     const sealedPublicCatalogUpdates = new Map<string, { invData: InventoryItem; units: number }>();
 
     for (const item of items) {
@@ -137,6 +141,12 @@ export const processPOSSale = async (
           units: newValue
         });
       }
+
+      const { categoryType, ...itemRest } = item;
+      const resolvedCategoryType = categoryType || invData.categoryType;
+      saleItemsToSave.push(
+        resolvedCategoryType ? { ...itemRest, categoryType: resolvedCategoryType } : itemRest
+      );
 
       inventoryDocs.push({
         ref: inventoryRef,
@@ -186,7 +196,7 @@ export const processPOSSale = async (
       clientName: clientName || 'Cliente Ocasional',
       userId: userId || null,
       userName: userName || null,
-      items: items,
+      items: saleItemsToSave,
       subtotal: subtotal,
       total: total,
       discount: globalDiscount, // Using alias as requested

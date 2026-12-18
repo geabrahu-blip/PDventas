@@ -106,6 +106,9 @@ const POS = () => {
         if ((item.product as any).variationType) {
           saleItem.variationType = (item.product as any).variationType;
         }
+        if (item.product.categoryType) {
+          saleItem.categoryType = item.product.categoryType;
+        }
         return saleItem;
       });
 
@@ -361,6 +364,9 @@ const POS = () => {
         };
         if ((item.product as any).variationType) {
           saleItem.variationType = (item.product as any).variationType;
+        }
+        if (item.product.categoryType) {
+          saleItem.categoryType = item.product.categoryType;
         }
         return saleItem;
       });
