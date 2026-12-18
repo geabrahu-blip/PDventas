@@ -19,6 +19,7 @@ import {
   isDecantSizeEnabled,
   comparePerfumesByDecants,
 } from '../utils/decants';
+import { sealedBottles, compareByRestock } from '../utils/perfumeRestock';
 import { calculateDecantPrices } from '../utils/pricing';
 import {
   Package,
@@ -249,6 +250,7 @@ const Inventory = () => {
   const [isSyncing, setIsSyncing] = useState(false);
   const [inputValue, setInputValue] = useState('');
   const [activeTab, setActiveTab] = useState<'all' | 'perfumes' | 'decants'>('all');
+  const [perfumesSortOrder, setPerfumesSortOrder] = useState<'az' | 'restock'>('az');
   const [decantsSortOrder, setDecantsSortOrder] = useState<'desc' | 'asc'>('desc');
 
   // Edit State
@@ -326,8 +328,12 @@ const Inventory = () => {
       return [...base].sort((a, b) => comparePerfumesByDecants(a, b, decantsSortOrder));
     }
 
+    if (activeTab === 'perfumes' && isAdmin && perfumesSortOrder === 'restock') {
+      return [...base].sort(compareByRestock);
+    }
+
     return base;
-  }, [sortedProducts, activeTab, searchLower, decantsSortOrder]);
+  }, [sortedProducts, activeTab, searchLower, decantsSortOrder, isAdmin, perfumesSortOrder]);
 
   const handleMigrateAllPerfumes = async () => {
     try {
@@ -663,6 +669,36 @@ const Inventory = () => {
             </button>
           </div>
 
+          {isAdmin && activeTab === 'perfumes' && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-medium text-gray-500">Orden:</span>
+              <div className="inline-flex rounded-lg border border-teal-200 bg-teal-50/50 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPerfumesSortOrder('az')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    perfumesSortOrder === 'az'
+                      ? 'bg-teal-600 text-white shadow-xs'
+                      : 'text-teal-700 hover:bg-teal-100'
+                  }`}
+                >
+                  A-Z
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPerfumesSortOrder('restock')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold transition-colors ${
+                    perfumesSortOrder === 'restock'
+                      ? 'bg-teal-600 text-white shadow-xs'
+                      : 'text-teal-700 hover:bg-teal-100'
+                  }`}
+                >
+                  Reposición
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeTab === 'decants' && (
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-xs font-medium text-gray-500">Ordenar por decants:</span>
@@ -802,6 +838,11 @@ const Inventory = () => {
                   <span className={`inline-flex items-center justify-center min-w-[3rem] px-2.5 py-1 rounded-full text-xs font-bold shadow-sm border ${product.units === 0 ? 'bg-red-100 text-red-700 border-red-200' : (product.units > 0 && product.units <= 2) ? 'bg-orange-100 text-orange-700 border-orange-200' : 'bg-white text-slate-700 border-slate-200'}`}>
                     {product.units}
                   </span>
+                  {isAdmin && product.categoryType === 'Perfumes' && (
+                    <div className="text-[11px] text-gray-500 mt-1 whitespace-nowrap">
+                      Sellados: {sealedBottles(product)}
+                    </div>
+                  )}
                 </td>
                 <td className="px-6 py-4 text-right text-emerald-600 font-medium">
                   Bs. {(product.sellingPrice || 0).toFixed(2)}
@@ -889,9 +930,16 @@ const Inventory = () => {
                   <div className="flex-1 min-w-0">
                     <div className="flex justify-between items-start gap-2">
                       <h3 className="font-medium text-gray-900 text-sm leading-tight line-clamp-2">{product.name}</h3>
-                      <span className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-semibold ${product.units === 0 ? 'bg-red-100 text-red-700 border-red-200' : (product.units > 0 && product.units <= 2) ? 'bg-orange-100 text-orange-700 border-orange-200' : 'bg-slate-50 text-slate-600 border border-slate-200'}`}>
-                        {product.units} ud.
-                      </span>
+                      <div className="flex flex-col items-end shrink-0">
+                        <span className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-semibold ${product.units === 0 ? 'bg-red-100 text-red-700 border-red-200' : (product.units > 0 && product.units <= 2) ? 'bg-orange-100 text-orange-700 border-orange-200' : 'bg-slate-50 text-slate-600 border border-slate-200'}`}>
+                          {product.units} ud.
+                        </span>
+                        {isAdmin && product.categoryType === 'Perfumes' && (
+                          <span className="text-[11px] text-gray-500 mt-0.5 whitespace-nowrap">
+                            Sellados: {sealedBottles(product)}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
