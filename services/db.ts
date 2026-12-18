@@ -22,6 +22,7 @@ import {
   DecantSize,
   getDecantConfig,
   isDecantSizeEnabled,
+  isVisibleInPublicCatalog,
   buildDecantSizeToggleUpdate,
   buildDecantMigrationPayload
 } from '../utils/decants';
@@ -101,7 +102,7 @@ export const processPOSSale = async (
     // 1. Verify stock for all items (All READS must come before any WRITES in a Firestore Transaction)
     const inventoryDocs = [];
     const saleItemsToSave: SaleItem[] = [];
-    const sealedPublicCatalogUpdates = new Map<string, { invData: InventoryItem; units: number }>();
+    const publicCatalogUpdates = new Map<string, { invData: InventoryItem; fields: Record<string, number> }>();
 
     for (const item of items) {
       const inventoryRef = doc(db, 'inventory', item.productId);
@@ -112,22 +113,21 @@ export const processPOSSale = async (
       }
 
       const invData = inventoryDoc.data() as InventoryItem;
-      let available = 0;
-      let fieldToUpdate = 'units';
+      let fieldToUpdate: 'units' | 'decants5ml' | 'decants10ml' | 'decants30ml' = 'units';
 
-      if (!item.variationType || item.variationType === 'sealed') {
-        const tracked = SYNC_PUBLIC_CATALOG_ON_SALE ? sealedPublicCatalogUpdates.get(item.productId) : undefined;
-        available = tracked ? tracked.units : (invData.units || 0);
-      } else if (item.variationType === '5ml') {
-        available = invData.decants5ml || 0;
+      if (item.variationType === '5ml') {
         fieldToUpdate = 'decants5ml';
       } else if (item.variationType === '10ml') {
-        available = invData.decants10ml || 0;
         fieldToUpdate = 'decants10ml';
       } else if (item.variationType === '30ml') {
-        available = invData.decants30ml || 0;
         fieldToUpdate = 'decants30ml';
       }
+
+      const tracked = publicCatalogUpdates.get(item.productId);
+      const available =
+        tracked && tracked.fields[fieldToUpdate] !== undefined
+          ? tracked.fields[fieldToUpdate]
+          : Number(invData[fieldToUpdate] || 0);
 
       if (available < item.quantity) {
         throw new Error(`Stock insuficiente para ${item.name}. Disponible: ${available}`);
@@ -135,12 +135,9 @@ export const processPOSSale = async (
 
       const newValue = available - item.quantity;
 
-      if (SYNC_PUBLIC_CATALOG_ON_SALE && (!item.variationType || item.variationType === 'sealed')) {
-        sealedPublicCatalogUpdates.set(item.productId, {
-          invData: { ...invData, id: item.productId },
-          units: newValue
-        });
-      }
+      const nextTracked = tracked || { invData: { ...invData, id: item.productId }, fields: {} };
+      nextTracked.fields[fieldToUpdate] = newValue;
+      publicCatalogUpdates.set(item.productId, nextTracked);
 
       const { categoryType, ...itemRest } = item;
       const resolvedCategoryType = categoryType || invData.categoryType;
@@ -180,12 +177,13 @@ export const processPOSSale = async (
     }
 
     if (SYNC_PUBLIC_CATALOG_ON_SALE) {
-      for (const [prodId, state] of sealedPublicCatalogUpdates.entries()) {
+      for (const [prodId, state] of publicCatalogUpdates.entries()) {
         const publicRef = doc(db, 'public_catalog', prodId);
-        if (state.units <= 0) {
+        const updatedInv: InventoryItem = { ...state.invData, id: prodId, ...state.fields };
+        if (!isVisibleInPublicCatalog(updatedInv)) {
           transaction.delete(publicRef);
         } else {
-          transaction.set(publicRef, buildPublicCatalogItem({ ...state.invData, id: prodId, units: state.units }));
+          transaction.set(publicRef, buildPublicCatalogItem(updatedInv));
         }
       }
     }
@@ -328,7 +326,7 @@ export const bulkToggleActiveDecantsSize = async (
     .filter(item => getDecantConfig(item).hasAny);
 
   const updatedItems: InventoryItem[] = [];
-  const chunkSize = 150;
+  const chunkSize = 100;
 
   for (let i = 0; i < activePerfumes.length; i += chunkSize) {
     const chunk = activePerfumes.slice(i, i + chunkSize);
@@ -352,6 +350,13 @@ export const bulkToggleActiveDecantsSize = async (
         if (prodSnap.exists()) {
           batch.update(prodRef, sanitizedPatch);
         }
+      }
+
+      const publicRef = doc(db, 'public_catalog', item.id);
+      if (!isVisibleInPublicCatalog(sanitizedItem)) {
+        batch.delete(publicRef);
+      } else {
+        batch.set(publicRef, buildPublicCatalogItem(sanitizedItem));
       }
 
       updatedItems.push(sanitizedItem);
@@ -398,12 +403,13 @@ export const adjustProductStock = async (
     // Update stock
     transaction.update(inventoryRef, { [fieldToUpdate]: newValue });
 
-    if (SYNC_PUBLIC_CATALOG_ON_SALE && fieldToUpdate === 'units') {
+    if (SYNC_PUBLIC_CATALOG_ON_SALE) {
       const publicRef = doc(db, 'public_catalog', productId);
-      if (newValue <= 0) {
+      const updatedInv: InventoryItem = { ...invData, id: productId, [fieldToUpdate]: newValue };
+      if (!isVisibleInPublicCatalog(updatedInv)) {
         transaction.delete(publicRef);
       } else {
-        transaction.set(publicRef, buildPublicCatalogItem({ ...invData, id: productId, units: newValue }));
+        transaction.set(publicRef, buildPublicCatalogItem(updatedInv));
       }
     }
 
@@ -772,14 +778,41 @@ export const buildPublicCatalogItem = (item: InventoryItem): PublicCatalogItem =
 export const syncToPublicCatalog = async (item: InventoryItem, isDelete: boolean = false): Promise<void> => {
   const docRef = doc(db, 'public_catalog', item.id);
 
-  if (isDelete || item.units <= 0) {
-    // If it's deleted or out of stock, remove it from the public catalog
+  if (isDelete || !isVisibleInPublicCatalog(item)) {
+    // If it's deleted, manually hidden, or has no real availability, remove from public catalog
     await deleteDoc(docRef);
   } else {
     // Otherwise, create or update the public catalog record, strictly omitting private cost prices
     const sanitizedItem = buildPublicCatalogItem(item);
     await setDoc(docRef, sanitizedItem);
   }
+};
+
+export const toggleInventoryVisibility = async (
+  item: InventoryItem,
+  hidden: boolean
+): Promise<InventoryItem> => {
+  const { openedBottleMl: _legacyOpened, ...cleanItem } = item;
+  const updatedItem: InventoryItem = {
+    ...cleanItem,
+    hidden,
+  };
+  const sanitizedItem = JSON.parse(JSON.stringify(updatedItem));
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'inventory', item.id), sanitizedItem);
+
+  if (item.productId) {
+    const prodRef = doc(db, 'products', item.productId);
+    const prodSnap = await getDoc(prodRef);
+    if (prodSnap.exists()) {
+      batch.update(prodRef, { hidden });
+    }
+  }
+
+  await batch.commit();
+  await syncToPublicCatalog(sanitizedItem);
+  return sanitizedItem;
 };
 
 export const syncAllToPublicCatalog = async (): Promise<{ success: number; failed: number }> => {
@@ -1212,14 +1245,14 @@ export const cancelSale = async (saleId: string, items: { productId: string, nam
 
     if (SYNC_PUBLIC_CATALOG_ON_SALE) {
       for (const [prodId, { fields }] of pendingUpdates.entries()) {
-        if (fields.units === undefined) continue;
         const invEntry = invMap.get(prodId);
         if (!invEntry) continue;
         const publicRef = doc(db, 'public_catalog', prodId);
-        if (fields.units <= 0) {
+        const updatedInv: InventoryItem = { ...invEntry.data, id: prodId, ...fields };
+        if (!isVisibleInPublicCatalog(updatedInv)) {
           transaction.delete(publicRef);
         } else {
-          transaction.set(publicRef, buildPublicCatalogItem({ ...invEntry.data, id: prodId, ...fields }));
+          transaction.set(publicRef, buildPublicCatalogItem(updatedInv));
         }
       }
     }
@@ -1441,13 +1474,13 @@ export const createDelivery = async (
 
     if (SYNC_PUBLIC_CATALOG_ON_SALE) {
       for (const [prodId, { fields }] of pendingUpdates.entries()) {
-        if (fields.units === undefined) continue;
         const invEntry = invMap.get(prodId)!;
-        if (fields.units > 0) {
+        const updatedInv: InventoryItem = { ...invEntry.data, id: prodId, ...fields };
+        if (isVisibleInPublicCatalog(updatedInv)) {
           const publicRef = doc(db, 'public_catalog', prodId);
           transaction.set(
             publicRef,
-            buildPublicCatalogItem({ ...invEntry.data, id: prodId, ...fields })
+            buildPublicCatalogItem(updatedInv)
           );
         }
       }
@@ -1593,15 +1626,15 @@ export const voidDelivery = async (
 
     if (SYNC_PUBLIC_CATALOG_ON_SALE) {
       for (const [prodId, { fields }] of pendingUpdates.entries()) {
-        if (fields.units === undefined) continue;
         const invEntry = invMap.get(prodId)!;
         const publicRef = doc(db, 'public_catalog', prodId);
-        if (fields.units <= 0) {
+        const updatedInv: InventoryItem = { ...invEntry.data, id: prodId, ...fields };
+        if (!isVisibleInPublicCatalog(updatedInv)) {
           transaction.delete(publicRef);
         } else {
           transaction.set(
             publicRef,
-            buildPublicCatalogItem({ ...invEntry.data, id: prodId, ...fields })
+            buildPublicCatalogItem(updatedInv)
           );
         }
       }

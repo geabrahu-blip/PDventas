@@ -13,7 +13,12 @@ import {
 import localforage from 'localforage';
 import { getAllPublicInventoryItems, getCatalogConfig } from '../services/db';
 import { normalizeText } from '../utils/textUtils';
-import { getEffectiveOriginalPrice, getEnabledDecants } from '../utils/pricing';
+import { getEffectiveOriginalPrice } from '../utils/pricing';
+import {
+  getAvailableDecants,
+  isSealedAvailable,
+  isVisibleInPublicCatalog,
+} from '../utils/decants';
 import ProductCarousel from '../components/ProductCarousel';
 import { useToast } from '../context/ToastContext';
 
@@ -132,10 +137,15 @@ const Catalog = () => {
       try {
         const cached = await localforage.getItem<CatalogCachePayload>(CATALOG_CACHE_KEY);
         if (isMounted && cached && Array.isArray(cached.items) && cached.items.length > 0) {
-          setAllProducts(cached.items);
-          setFeaturedBrands(Array.isArray(cached.featuredBrands) ? cached.featuredBrands : []);
-          setIsLoading(false);
-          hydratedFromCache = true;
+          const validCachedItems = cached.items.filter((item: any) =>
+            isVisibleInPublicCatalog(item)
+          );
+          if (validCachedItems.length > 0) {
+            setAllProducts(validCachedItems);
+            setFeaturedBrands(Array.isArray(cached.featuredBrands) ? cached.featuredBrands : []);
+            setIsLoading(false);
+            hydratedFromCache = true;
+          }
         }
       } catch (cacheErr) {
         console.warn("Could not read catalog cache:", cacheErr);
@@ -149,7 +159,7 @@ const Catalog = () => {
           getCatalogConfig().catch(() => ({ featuredBrands: [] })),
         ]);
 
-        const availableItems = items.filter((item: any) => (item.units ?? 1) > 0);
+        const availableItems = items.filter((item: any) => isVisibleInPublicCatalog(item));
         const brands = Array.isArray(config?.featuredBrands) ? config.featuredBrands : [];
 
         if (isMounted) {
@@ -384,7 +394,7 @@ const Catalog = () => {
         )
       : 0;
   const modalEnabledDecants = selectedProduct
-    ? getEnabledDecants(selectedProduct).filter((d) => d.price > 0)
+    ? getAvailableDecants(selectedProduct).filter((d) => d.price > 0)
     : [];
 
   return (
@@ -651,7 +661,8 @@ const Catalog = () => {
                         hasDiscount && originalPrice
                           ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100)
                           : 0;
-                      const enabledDecants = getEnabledDecants(product).filter((d) => d.price > 0);
+                      const enabledDecants = getAvailableDecants(product).filter((d) => d.price > 0);
+                      const sealedInStock = isSealedAvailable(product);
 
                       return (
                         <div
@@ -716,6 +727,11 @@ const Catalog = () => {
 
                             {enabledDecants.length > 0 && (
                               <div className="flex flex-wrap gap-1 mb-1.5">
+                                {!sealedInStock && (
+                                  <span className="bg-amber-50 border border-amber-200 text-amber-800 text-[8px] sm:text-[9px] px-1.5 py-0.5 rounded-full font-semibold">
+                                    Solo decants
+                                  </span>
+                                )}
                                 {enabledDecants.map((decant) => (
                                   <span
                                     key={decant.size}
@@ -878,6 +894,11 @@ const Catalog = () => {
                           {selectedProduct.category}
                         </span>
                       )}
+                    {!isSealedAvailable(selectedProduct) && modalEnabledDecants.length > 0 && (
+                      <span className="bg-amber-50 border border-amber-200 text-amber-800 text-xs px-2.5 py-1 rounded-lg font-semibold">
+                        Frasco sellado agotado · Solo decants
+                      </span>
+                    )}
                     {modalEnabledDecants.map((decant) => (
                       <span
                         key={decant.size}

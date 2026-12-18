@@ -23,6 +23,7 @@ rules_version = '2';
 //   - originalPrice: number (optional)
 //   - brand, category, gender, capacity, categoryType, expirationDate, barcode: string (optional)
 //   - hasDecants: bool (optional)
+//   - hidden: bool (optional)
 //   - decant5mlEnabled, decant10mlEnabled, decant30mlEnabled: bool (optional)
 //   - decants5ml, decant5mlPrice, decants10ml, decant10mlPrice,
 //     decants30ml, decant30mlPrice, openedBottleMl: number (optional)
@@ -31,7 +32,7 @@ rules_version = '2';
 // Document ID: {id} (matches inventory/{id})
 // Fields (publicly readable, MUST NOT contain priceBs, wholesalePrice, openedBottleMl, or barcode):
 //   - id, productId, storeId, name, image: string
-//   - units: number (> 0)
+//   - units: number (>= 0; document requires real availability by sealed units or enabled decants, and hidden != true)
 //   - sellingPrice: number
 //   - originalPrice: number (optional)
 //   - brand, category, gender, capacity, categoryType: string (optional)
@@ -157,6 +158,32 @@ service cloud.firestore {
         (!(priceField in data) || ((priceField in invAfter) && data[priceField] == invAfter[priceField]));
     }
 
+    // Checks if a specific decant presentation is enabled and has positive stock
+    // for a Perfume product with decants enabled (supporting legacy 5ml default
+    // when no explicit decant*Enabled flags exist on the inventory document).
+    function hasAvailableDecantSize(inv, enabledField, stockField) {
+      return inv.get('categoryType', '') == 'Perfumes' &&
+        inv.get('hasDecants', false) == true &&
+        (inv.get(enabledField, false) == true ||
+          (enabledField == 'decant5mlEnabled' &&
+            !('decant5mlEnabled' in inv) &&
+            !('decant10mlEnabled' in inv) &&
+            !('decant30mlEnabled' in inv))) &&
+        inv.get(stockField, 0) is number &&
+        inv.get(stockField, 0) > 0;
+    }
+
+    // Checks whether an inventory document is eligible to appear in public_catalog:
+    // not manually hidden and has either sealed units > 0 or at least one enabled
+    // decant presentation with stock > 0.
+    function hasRealPublicAvailability(inv) {
+      return inv.get('hidden', false) != true &&
+        (('units' in inv && inv.units is number && inv.units > 0) ||
+          hasAvailableDecantSize(inv, 'decant5mlEnabled', 'decants5ml') ||
+          hasAvailableDecantSize(inv, 'decant10mlEnabled', 'decants10ml') ||
+          hasAvailableDecantSize(inv, 'decant30mlEnabled', 'decants30ml'));
+    }
+
     // Validates public_catalog document written by a seller during processPOSSale
     // against the post-transaction state of inventory/{id}.
     function isValidPublicCatalogAgainstInventory(data, invAfter) {
@@ -173,7 +200,8 @@ service cloud.firestore {
         !('wholesalePrice' in data) &&
         'units' in data &&
         data.units is number &&
-        data.units > 0 &&
+        data.units >= 0 &&
+        hasRealPublicAvailability(invAfter) &&
         'units' in invAfter &&
         data.units == invAfter.units &&
         'sellingPrice' in data &&
@@ -208,9 +236,7 @@ service cloud.firestore {
     function isValidSellerPublicCatalogDelete(id) {
       let invPath = /databases/$(database)/documents/inventory/$(id);
       return existsAfter(invPath) &&
-        'units' in getAfter(invPath).data &&
-        getAfter(invPath).data.units is number &&
-        getAfter(invPath).data.units <= 0;
+        !hasRealPublicAvailability(getAfter(invPath).data);
     }
 
     // Validates seller discount bounds (0..20) on both create and update.

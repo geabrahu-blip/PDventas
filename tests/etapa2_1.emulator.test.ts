@@ -165,23 +165,23 @@ describe.runIf(hasEmulator)('Etapa 2.1 — Casos funcionales reales de services/
     expect(pubSnap.data()?.wholesalePrice).toBeUndefined();
   });
 
-  it('Caso 2: Venta sellada que agota stock (1 -> 0) elimina documento de public_catalog', async () => {
+  it('Caso 2: Venta sellada que agota stock sin decants (5 -> 0) elimina documento de public_catalog', async () => {
     activeDb = testEnv.authenticatedContext(SELLER_UID).firestore();
     const { processPOSSale } = await import('../services/db');
 
     await processPOSSale(
       'Cliente 2',
-      [{ productId: seedPerfume.id, name: `${seedPerfume.name} (Sellado)`, quantity: 1, price: 320, subtotal: 320, variationType: 'sealed' }],
-      320,
-      320,
+      [{ productId: seedSkincare.id, name: seedSkincare.name, quantity: 5, price: 180, subtotal: 900, variationType: 'sealed' }],
+      900,
+      900,
       0,
       'QR',
       SELLER_UID,
       'Vendedor'
     );
 
-    const invSnap = await getDoc(doc(activeDb, 'inventory', seedPerfume.id));
-    const pubSnap = await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id));
+    const invSnap = await getDoc(doc(activeDb, 'inventory', seedSkincare.id));
+    const pubSnap = await getDoc(doc(activeDb, 'public_catalog', seedSkincare.id));
     expect(invSnap.data()?.units).toBe(0);
     expect(pubSnap.exists()).toBe(false);
   });

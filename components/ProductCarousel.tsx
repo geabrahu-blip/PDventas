@@ -1,6 +1,7 @@
 import { useRef, useEffect, useState } from 'react';
 import { Package } from 'lucide-react';
-import { getEffectiveOriginalPrice, getEnabledDecants } from '../utils/pricing';
+import { getEffectiveOriginalPrice } from '../utils/pricing';
+import { getAvailableDecants, isSealedAvailable } from '../utils/decants';
 
 interface ProductCarouselProps {
   title: string;
@@ -79,7 +80,8 @@ export default function ProductCarousel({
             hasDiscount && originalPrice
               ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100)
               : 0;
-          const enabledDecants = getEnabledDecants(product).filter((d) => d.price > 0);
+          const enabledDecants = getAvailableDecants(product).filter((d) => d.price > 0);
+          const sealedInStock = isSealedAvailable(product);
 
           return (
             <div
@@ -142,6 +144,11 @@ export default function ProductCarousel({
 
                 {enabledDecants.length > 0 && (
                   <div className="flex flex-wrap gap-1 mb-1.5">
+                    {!sealedInStock && (
+                      <span className="bg-amber-50 border border-amber-200 text-amber-800 text-[8px] sm:text-[9px] px-1.5 py-0.5 rounded-full font-semibold">
+                        Solo decants
+                      </span>
+                    )}
                     {enabledDecants.map((decant) => (
                       <span
                         key={decant.size}

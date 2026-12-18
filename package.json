@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "emulators:firestore": "npx -y firebase-tools@latest emulators:start --only firestore --config firebase.emulator.json --project demo-pieldivina",
-    "test:rules": "npx -y firebase-tools@latest emulators:exec --only firestore --config firebase.emulator.json --project demo-pieldivina \"npx vitest run --no-file-parallelism tests/firestore.rules.test.ts tests/etapa2_1.emulator.test.ts tests/deliveries.emulator.test.ts tests/movements.emulator.test.ts\""
+    "test:rules": "npx -y firebase-tools@latest emulators:exec --only firestore --config firebase.emulator.json --project demo-pieldivina \"npx vitest run --no-file-parallelism tests/firestore.rules.test.ts tests/etapa2_1.emulator.test.ts tests/deliveries.emulator.test.ts tests/movements.emulator.test.ts tests/catalogAvailability.emulator.test.ts\""
   },
   "dependencies": {
     "@playwright/test": "^1.63.0",
