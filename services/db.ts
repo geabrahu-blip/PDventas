@@ -1315,3 +1315,294 @@ export const getAllPublicInventoryItems = async () => {
     throw error;
   }
 };
+
+import { Delivery, DeliveryItem } from '../types';
+import {
+  aggregateDeliveryItems,
+  getStockFieldForVariation,
+  getVariationLabel,
+  validateDeliveryItemAgainstProduct,
+  validateVoidReason,
+} from '../utils/deliveries';
+
+export interface DeliveryUser {
+  id: string;
+  name: string;
+}
+
+export const createDelivery = async (
+  items: DeliveryItem[],
+  note: string | undefined,
+  date: string | undefined,
+  user: DeliveryUser
+): Promise<Delivery> => {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('La entrega debe contener al menos un producto.');
+  }
+  if (!user?.id) {
+    throw new Error('Usuario inválido para registrar la entrega.');
+  }
+
+  const parsedDate = date ? new Date(date) : new Date();
+  if (Number.isNaN(parsedDate.getTime())) {
+    throw new Error('La fecha de la entrega no es válida.');
+  }
+  const isoDate = parsedDate.toISOString();
+  const timestamp = parsedDate.getTime();
+  const kardexDate = isoDate.split('T')[0];
+  const trimmedNote = (note || '').trim();
+
+  const aggregatedItems = aggregateDeliveryItems(items);
+  const deliveryId = generateId();
+  const deliveryRef = doc(db, 'deliveries', deliveryId);
+
+  return await runTransaction(db, async (transaction) => {
+    // 1. All reads before any writes
+    const uniqueProductIds = Array.from(new Set(aggregatedItems.map(i => i.productId)));
+    const invMap = new Map<string, { ref: ReturnType<typeof doc>; data: InventoryItem }>();
+
+    for (const productId of uniqueProductIds) {
+      const invRef = doc(db, 'inventory', productId);
+      const invSnap = await transaction.get(invRef);
+      if (!invSnap.exists()) {
+        throw new Error(`El producto "${productId}" no existe en el inventario.`);
+      }
+      invMap.set(productId, { ref: invRef, data: invSnap.data() as InventoryItem });
+    }
+
+    // 2. Validate against live inventory and accumulate updates
+    const pendingUpdates = new Map<string, { ref: ReturnType<typeof doc>; fields: Record<string, number> }>();
+    const normalizedItems: DeliveryItem[] = [];
+    const kardexEntries: { productId: string; quantity: number; reason: string }[] = [];
+
+    for (const item of aggregatedItems) {
+      const invEntry = invMap.get(item.productId)!;
+      const invData = invEntry.data;
+
+      const validation = validateDeliveryItemAgainstProduct(item, invData);
+      if (!validation.valid) {
+        throw new Error(validation.error);
+      }
+
+      const field = getStockFieldForVariation(item.variationType);
+      const existingUpdate = pendingUpdates.get(item.productId) || { ref: invEntry.ref, fields: {} };
+      const baseValue = existingUpdate.fields[field] !== undefined
+        ? existingUpdate.fields[field]
+        : Number(invData[field] || 0);
+
+      existingUpdate.fields[field] = baseValue + item.quantity;
+      pendingUpdates.set(item.productId, existingUpdate);
+
+      normalizedItems.push({
+        productId: item.productId,
+        name: invData.name || item.name,
+        categoryType: invData.categoryType || item.categoryType || '',
+        variationType: item.variationType,
+        quantity: item.quantity,
+      });
+
+      const baseReason = `Entrega ${deliveryId}`;
+      const reason = item.variationType === 'sealed'
+        ? baseReason
+        : `${baseReason} (${getVariationLabel(item.variationType)})`;
+
+      kardexEntries.push({
+        productId: item.productId,
+        quantity: item.quantity,
+        reason,
+      });
+    }
+
+    // 3. Writes: inventory, public_catalog, kardex_logs, deliveries
+    for (const { ref: invRef, fields } of pendingUpdates.values()) {
+      transaction.update(invRef, fields);
+    }
+
+    if (SYNC_PUBLIC_CATALOG_ON_SALE) {
+      for (const [prodId, { fields }] of pendingUpdates.entries()) {
+        if (fields.units === undefined) continue;
+        const invEntry = invMap.get(prodId)!;
+        if (fields.units > 0) {
+          const publicRef = doc(db, 'public_catalog', prodId);
+          transaction.set(
+            publicRef,
+            buildPublicCatalogItem({ ...invEntry.data, id: prodId, ...fields })
+          );
+        }
+      }
+    }
+
+    for (const entry of kardexEntries) {
+      const kardexRef = doc(db, 'kardex_logs', generateId());
+      transaction.set(kardexRef, {
+        productId: entry.productId,
+        quantity: entry.quantity,
+        date: kardexDate,
+        reason: entry.reason,
+        timestamp,
+        type: 'ENTRADA',
+        deliveryId,
+      });
+    }
+
+    const deliveryDoc: Delivery = {
+      id: deliveryId,
+      date: isoDate,
+      timestamp,
+      userId: user.id,
+      userName: user.name || user.id,
+      status: 'ACTIVE',
+      items: normalizedItems,
+      ...(trimmedNote ? { note: trimmedNote } : {}),
+    };
+
+    transaction.set(deliveryRef, deliveryDoc);
+    return deliveryDoc;
+  });
+};
+
+export const voidDelivery = async (
+  id: string,
+  reason: string,
+  user: DeliveryUser
+): Promise<Delivery> => {
+  const reasonCheck = validateVoidReason(reason);
+  if (!reasonCheck.valid) {
+    throw new Error(reasonCheck.error);
+  }
+  if (!user?.id) {
+    throw new Error('Usuario inválido para anular la entrega.');
+  }
+
+  const deliveryRef = doc(db, 'deliveries', id);
+  const now = new Date();
+  const voidedAt = now.toISOString();
+  const nowTimestamp = now.getTime();
+  const kardexDate = voidedAt.split('T')[0];
+  const voidedBy = user.name || user.id;
+
+  return await runTransaction(db, async (transaction) => {
+    // 1. All reads before any writes
+    const deliverySnap = await transaction.get(deliveryRef);
+    if (!deliverySnap.exists()) {
+      throw new Error('La entrega no existe.');
+    }
+
+    const delivery = deliverySnap.data() as Delivery;
+    if (delivery.status !== 'ACTIVE') {
+      throw new Error('La entrega ya fue anulada.');
+    }
+
+    const aggregatedItems = aggregateDeliveryItems(delivery.items || []);
+    const uniqueProductIds = Array.from(new Set(aggregatedItems.map(i => i.productId)));
+    const invMap = new Map<string, { ref: ReturnType<typeof doc>; data: InventoryItem }>();
+
+    for (const productId of uniqueProductIds) {
+      const invRef = doc(db, 'inventory', productId);
+      const invSnap = await transaction.get(invRef);
+      if (!invSnap.exists()) {
+        const missingItem = aggregatedItems.find(i => i.productId === productId);
+        throw new Error(
+          `No se puede anular: el producto "${missingItem?.name || productId}" ya no existe en el inventario.`
+        );
+      }
+      invMap.set(productId, { ref: invRef, data: invSnap.data() as InventoryItem });
+    }
+
+    // 2. Validate sufficient stock and compute decrements
+    const pendingUpdates = new Map<string, { ref: ReturnType<typeof doc>; fields: Record<string, number> }>();
+    const kardexEntries: { productId: string; quantity: number; reason: string }[] = [];
+
+    for (const item of aggregatedItems) {
+      const invEntry = invMap.get(item.productId)!;
+      const invData = invEntry.data;
+      const field = getStockFieldForVariation(item.variationType);
+
+      const existingUpdate = pendingUpdates.get(item.productId) || { ref: invEntry.ref, fields: {} };
+      const currentValue = existingUpdate.fields[field] !== undefined
+        ? existingUpdate.fields[field]
+        : Number(invData[field] || 0);
+      const newValue = currentValue - item.quantity;
+
+      if (newValue < 0) {
+        throw new Error(
+          `Stock insuficiente para anular "${invData.name || item.name}" (${getVariationLabel(item.variationType)}): disponible ${currentValue}, a descontar ${item.quantity}.`
+        );
+      }
+
+      existingUpdate.fields[field] = newValue;
+      pendingUpdates.set(item.productId, existingUpdate);
+
+      const baseReason = `Anulación entrega ${id}: ${reasonCheck.trimmed}`;
+      const logReason = item.variationType === 'sealed'
+        ? baseReason
+        : `${baseReason} (${getVariationLabel(item.variationType)})`;
+
+      kardexEntries.push({
+        productId: item.productId,
+        quantity: -item.quantity,
+        reason: logReason,
+      });
+    }
+
+    // 3. Writes: inventory, public_catalog, kardex_logs, deliveries (update VOIDED, never delete)
+    for (const { ref: invRef, fields } of pendingUpdates.values()) {
+      transaction.update(invRef, fields);
+    }
+
+    if (SYNC_PUBLIC_CATALOG_ON_SALE) {
+      for (const [prodId, { fields }] of pendingUpdates.entries()) {
+        if (fields.units === undefined) continue;
+        const invEntry = invMap.get(prodId)!;
+        const publicRef = doc(db, 'public_catalog', prodId);
+        if (fields.units <= 0) {
+          transaction.delete(publicRef);
+        } else {
+          transaction.set(
+            publicRef,
+            buildPublicCatalogItem({ ...invEntry.data, id: prodId, ...fields })
+          );
+        }
+      }
+    }
+
+    for (const entry of kardexEntries) {
+      const kardexRef = doc(db, 'kardex_logs', generateId());
+      transaction.set(kardexRef, {
+        productId: entry.productId,
+        quantity: entry.quantity,
+        date: kardexDate,
+        reason: entry.reason,
+        timestamp: nowTimestamp,
+        type: 'SALIDA',
+        deliveryId: id,
+      });
+    }
+
+    transaction.update(deliveryRef, {
+      status: 'VOIDED',
+      voidReason: reasonCheck.trimmed,
+      voidedAt,
+      voidedBy,
+    });
+
+    return {
+      ...delivery,
+      id,
+      status: 'VOIDED',
+      voidReason: reasonCheck.trimmed,
+      voidedAt,
+      voidedBy,
+    };
+  });
+};
+
+export const getDeliveries = async (limitCount: number = 50): Promise<Delivery[]> => {
+  const q = query(
+    collection(db, 'deliveries'),
+    orderBy('timestamp', 'desc'),
+    limit(limitCount)
+  );
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(d => ({ ...(d.data() as Delivery), id: d.id }));
+};

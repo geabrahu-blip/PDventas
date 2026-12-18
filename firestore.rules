@@ -71,6 +71,7 @@ rules_version = '2';
 //   - stores/{id}
 //   - transfers/{id}
 //   - restock_list/{id}
+//   - deliveries/{id} (stock intake deliveries; status 'ACTIVE' | 'VOIDED')
 //
 // ===============================================================
 
@@ -324,6 +325,10 @@ service cloud.firestore {
     }
 
     match /restock_list/{id} {
+      allow read, write: if isAdmin();
+    }
+
+    match /deliveries/{id} {
       allow read, write: if isAdmin();
     }
 

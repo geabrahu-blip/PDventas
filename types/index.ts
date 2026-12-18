@@ -169,6 +169,32 @@ export interface KardexLog {
   reason: string;
   timestamp: number;
   type: 'ENTRADA' | 'SALIDA' | 'AJUSTE';
+  deliveryId?: string;
+}
+
+export type DeliveryVariationType = 'sealed' | '5ml' | '10ml' | '30ml';
+export type DeliveryStatus = 'ACTIVE' | 'VOIDED';
+
+export interface DeliveryItem {
+  productId: string;
+  name: string;
+  categoryType: string;
+  variationType: DeliveryVariationType;
+  quantity: number;
+}
+
+export interface Delivery {
+  id: string;
+  date: string; // ISO string
+  timestamp: number;
+  userId: string;
+  userName: string;
+  note?: string;
+  status: DeliveryStatus;
+  voidReason?: string;
+  voidedAt?: string;
+  voidedBy?: string;
+  items: DeliveryItem[];
 }
 
 export type RestockStatus = 'PENDIENTE' | 'COMPRADO' | 'COMPRADO_PARCIAL' | 'AGOTADO_PROVEEDOR';
