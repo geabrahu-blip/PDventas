@@ -170,6 +170,13 @@ export interface KardexLog {
   timestamp: number;
   type: 'ENTRADA' | 'SALIDA' | 'AJUSTE';
   deliveryId?: string;
+  source?: 'ADMIN_ADJUST' | 'DELIVERY' | string;
+  variationType?: DeliveryVariationType | 'opened';
+  userId?: string;
+  userName?: string;
+  productName?: string;
+  previousValue?: number;
+  newValue?: number;
 }
 
 export type DeliveryVariationType = 'sealed' | '5ml' | '10ml' | '30ml';

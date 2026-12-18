@@ -82,6 +82,12 @@ export default function Layout() {
                   >
                     <PackagePlus className="w-4 h-4" /> Entregas
                   </Link>
+                  <Link
+                    to="/movimientos"
+                    className={`px-3 py-2 rounded-md text-sm font-medium transition-colors flex items-center gap-1 ${isActive('/movimientos') ? 'bg-teal-100 text-teal-700' : 'text-gray-600 hover:bg-gray-100'}`}
+                  >
+                    <Activity className="w-4 h-4" /> Movimientos
+                  </Link>
                 </>
               )}
               <Link
@@ -169,6 +175,13 @@ export default function Layout() {
             >
               <PackagePlus className="w-6 h-6 mb-1" />
               <span className="text-[10px] font-medium">Entregas</span>
+            </Link>
+            <Link
+              to="/movimientos"
+              className={`flex flex-col items-center p-2 min-w-[64px] ${isActive('/movimientos') ? 'text-teal-600' : 'text-slate-500'}`}
+            >
+              <Activity className="w-6 h-6 mb-1" />
+              <span className="text-[10px] font-medium">Movimientos</span>
             </Link>
           </>
         )}

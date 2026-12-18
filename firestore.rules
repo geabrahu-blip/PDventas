@@ -283,13 +283,16 @@ service cloud.firestore {
       );
     }
 
-    // Kardex logs (sellers may only append SALIDA entries during POS sales)
+    // Kardex logs (sellers may only append SALIDA entries during POS sales and
+    // cannot forge admin delivery metadata such as source or deliveryId)
     match /kardex_logs/{id} {
       allow read, update, delete: if isAdmin();
       allow create: if isAdmin() || (
         isSeller() &&
         'type' in request.resource.data &&
-        request.resource.data.type == 'SALIDA'
+        request.resource.data.type == 'SALIDA' &&
+        !('source' in request.resource.data) &&
+        !('deliveryId' in request.resource.data)
       );
     }
 

@@ -370,7 +370,8 @@ export const adjustProductStock = async (
   quantityChange: number,
   date: string,
   reason: string,
-  variationType: 'sealed' | '5ml' | '10ml' | '30ml' = 'sealed'
+  variationType: 'sealed' | '5ml' | '10ml' | '30ml' = 'sealed',
+  user?: { id?: string; name?: string }
 ): Promise<void> => {
   const inventoryRef = doc(db, 'inventory', productId);
   const kardexRef = doc(db, 'kardex_logs', generateId());
@@ -409,14 +410,22 @@ export const adjustProductStock = async (
     // Create Kardex log
     const baseReason = reason || 'Ajuste manual';
     const finalReason = variationType === 'sealed' ? baseReason : `${baseReason} (Decant ${variationType})`;
-    transaction.set(kardexRef, {
+    const kardexPayload: Record<string, unknown> = {
       productId: productId,
       quantity: quantityChange,
       date: date,
       reason: finalReason,
       timestamp: new Date().getTime(),
-      type: quantityChange >= 0 ? 'ENTRADA' : 'SALIDA'
-    });
+      type: quantityChange >= 0 ? 'ENTRADA' : 'SALIDA',
+      source: 'ADMIN_ADJUST',
+      variationType,
+      previousValue: currentValue,
+      newValue,
+    };
+    if (invData.name) kardexPayload.productName = invData.name;
+    if (user?.id) kardexPayload.userId = user.id;
+    if (user?.name) kardexPayload.userName = user.name;
+    transaction.set(kardexRef, kardexPayload);
   });
 };
 
@@ -1373,7 +1382,15 @@ export const createDelivery = async (
     // 2. Validate against live inventory and accumulate updates
     const pendingUpdates = new Map<string, { ref: ReturnType<typeof doc>; fields: Record<string, number> }>();
     const normalizedItems: DeliveryItem[] = [];
-    const kardexEntries: { productId: string; quantity: number; reason: string }[] = [];
+    const kardexEntries: {
+      productId: string;
+      productName: string;
+      variationType: DeliveryItem['variationType'];
+      quantity: number;
+      reason: string;
+      previousValue: number;
+      newValue: number;
+    }[] = [];
 
     for (const item of aggregatedItems) {
       const invEntry = invMap.get(item.productId)!;
@@ -1408,8 +1425,12 @@ export const createDelivery = async (
 
       kardexEntries.push({
         productId: item.productId,
+        productName: invData.name || item.name,
+        variationType: item.variationType,
         quantity: item.quantity,
         reason,
+        previousValue: baseValue,
+        newValue: baseValue + item.quantity,
       });
     }
 
@@ -1434,7 +1455,7 @@ export const createDelivery = async (
 
     for (const entry of kardexEntries) {
       const kardexRef = doc(db, 'kardex_logs', generateId());
-      transaction.set(kardexRef, {
+      const kardexPayload: Record<string, unknown> = {
         productId: entry.productId,
         quantity: entry.quantity,
         date: kardexDate,
@@ -1442,7 +1463,15 @@ export const createDelivery = async (
         timestamp,
         type: 'ENTRADA',
         deliveryId,
-      });
+        source: 'DELIVERY',
+        variationType: entry.variationType,
+        userId: user.id,
+        userName: user.name || user.id,
+        previousValue: entry.previousValue,
+        newValue: entry.newValue,
+      };
+      if (entry.productName) kardexPayload.productName = entry.productName;
+      transaction.set(kardexRef, kardexPayload);
     }
 
     const deliveryDoc: Delivery = {
@@ -1511,7 +1540,15 @@ export const voidDelivery = async (
 
     // 2. Validate sufficient stock and compute decrements
     const pendingUpdates = new Map<string, { ref: ReturnType<typeof doc>; fields: Record<string, number> }>();
-    const kardexEntries: { productId: string; quantity: number; reason: string }[] = [];
+    const kardexEntries: {
+      productId: string;
+      productName: string;
+      variationType: DeliveryItem['variationType'];
+      quantity: number;
+      reason: string;
+      previousValue: number;
+      newValue: number;
+    }[] = [];
 
     for (const item of aggregatedItems) {
       const invEntry = invMap.get(item.productId)!;
@@ -1540,8 +1577,12 @@ export const voidDelivery = async (
 
       kardexEntries.push({
         productId: item.productId,
+        productName: invData.name || item.name,
+        variationType: item.variationType,
         quantity: -item.quantity,
         reason: logReason,
+        previousValue: currentValue,
+        newValue,
       });
     }
 
@@ -1568,7 +1609,7 @@ export const voidDelivery = async (
 
     for (const entry of kardexEntries) {
       const kardexRef = doc(db, 'kardex_logs', generateId());
-      transaction.set(kardexRef, {
+      const kardexPayload: Record<string, unknown> = {
         productId: entry.productId,
         quantity: entry.quantity,
         date: kardexDate,
@@ -1576,7 +1617,15 @@ export const voidDelivery = async (
         timestamp: nowTimestamp,
         type: 'SALIDA',
         deliveryId: id,
-      });
+        source: 'DELIVERY',
+        variationType: entry.variationType,
+        userId: user.id,
+        userName: voidedBy,
+        previousValue: entry.previousValue,
+        newValue: entry.newValue,
+      };
+      if (entry.productName) kardexPayload.productName = entry.productName;
+      transaction.set(kardexRef, kardexPayload);
     }
 
     transaction.update(deliveryRef, {

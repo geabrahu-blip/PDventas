@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import Barcode from 'react-barcode';
 import { useAuth } from '../context/AuthContext';
+import { MIN_ADJUST_DECREASE_REASON_LENGTH, validateAdjustReason } from '../utils/movements';
 import { useInventory } from '../context/InventoryContext';
 import { useToast } from '../context/ToastContext';
 import ConfirmModal from '../components/ConfirmModal';
@@ -236,7 +237,7 @@ const InlineDecantsControl = ({ product, isAdmin, onUpdate }: InlineDecantsContr
 };
 
 const Inventory = () => {
-  const { isAdmin } = useAuth();
+  const { user, isAdmin } = useAuth();
   const { showToast } = useToast();
   const {
     inventory: allProducts,
@@ -403,12 +404,18 @@ const Inventory = () => {
 
     try {
       const delta = Number(adjustQuantity);
+      const reasonCheck = validateAdjustReason(delta, adjustReason);
+      if (!reasonCheck.valid) {
+        showToast(reasonCheck.error, 'error');
+        return;
+      }
       await adjustProductStock(
         selectedAdjustItem.id,
         delta,
         adjustDate,
-        adjustReason,
-        adjustVariationType
+        adjustReason.trim(),
+        adjustVariationType,
+        user ? { id: user.id, name: user.name } : undefined
       );
 
       const updatedItem: InventoryItem = { ...selectedAdjustItem };
@@ -1103,14 +1110,24 @@ const Inventory = () => {
               </div>
 
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Motivo (Opcional)</label>
+                <label className="block text-sm font-medium text-gray-700 mb-1">
+                  {Number(adjustQuantity) < 0
+                    ? `Motivo (Obligatorio, mín. ${MIN_ADJUST_DECREASE_REASON_LENGTH} caracteres)`
+                    : 'Motivo (Opcional)'}
+                </label>
                 <input
                   type="text"
+                  required={Number(adjustQuantity) < 0}
                   value={adjustReason}
                   onChange={(e) => setAdjustReason(e.target.value)}
                   placeholder="Ej: Llegada de proveedor, Producto dañado..."
                   className="w-full px-4 py-2 border border-gray-300 rounded-md focus:ring-blue-500 focus:border-blue-500"
                 />
+                {Number(adjustQuantity) < 0 && (
+                  <p className="text-xs text-gray-500 mt-1">
+                    {adjustReason.trim().length}/{MIN_ADJUST_DECREASE_REASON_LENGTH} caracteres mínimos
+                  </p>
+                )}
               </div>
 
               <div className="pt-4 flex gap-3 justify-end">
@@ -1123,7 +1140,12 @@ const Inventory = () => {
                 </button>
                 <button
                   type="submit"
-                  disabled={!adjustQuantity || (currentStockForSelected + Number(adjustQuantity) < 0)}
+                  disabled={
+                    !adjustQuantity ||
+                    currentStockForSelected + Number(adjustQuantity) < 0 ||
+                    (Number(adjustQuantity) < 0 &&
+                      adjustReason.trim().length < MIN_ADJUST_DECREASE_REASON_LENGTH)
+                  }
                   className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:bg-blue-300"
                 >
                   Confirmar Ajuste
