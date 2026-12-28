@@ -169,14 +169,15 @@ describe.runIf(hasEmulator)('Integración M1 + M2 + M3 — Firestore Emulator', 
       reason: 'Promoción de decants',
     });
 
-    // Verificar M2: perfume agotado en sellado y 5ml sigue publicado porque tiene 10ml=3
-    const pubPerf = (await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id))).data() as InventoryItem;
-    expect(pubPerf).toBeDefined();
-    expect(pubPerf.units).toBe(0);
-    expect(pubPerf.decants5ml).toBe(0);
-    expect(pubPerf.decants10ml).toBe(3);
-    expect(isVisibleInPublicCatalog(pubPerf)).toBe(true);
-    expect(getAvailableDecants(pubPerf).map((d) => d.size)).toEqual(['10ml']);
+    // Verificar M2: perfume agotado en sellado (units=0) se oculta de public_catalog aunque conserve decants internos en inventory
+    const pubPerfSnap = await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id));
+    expect(pubPerfSnap.exists()).toBe(false);
+    const invPerf = (await getDoc(doc(activeDb, 'inventory', seedPerfume.id))).data() as InventoryItem;
+    expect(invPerf.units).toBe(0);
+    expect(invPerf.decants5ml).toBe(0);
+    expect(invPerf.decants10ml).toBe(3);
+    expect(isVisibleInPublicCatalog(invPerf)).toBe(false);
+    expect(getAvailableDecants(invPerf).map((d) => d.size)).toEqual(['10ml']);
 
     // Verificar M1: ajuste admin y entrega aparecen en Movimientos, ventas POS quedan excluidas
     const { adjustProductStock, createDelivery, getKardexLogs } = await import('../services/db');

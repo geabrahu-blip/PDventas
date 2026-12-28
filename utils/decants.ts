@@ -145,7 +145,7 @@ export const hasRealAvailability = (item?: DecantCapableItem | null): boolean =>
 };
 
 export const isVisibleInPublicCatalog = (item?: DecantCapableItem | null): boolean => {
-  return hasRealAvailability(item);
+  return isSealedAvailable(item);
 };
 
 export const getTotalDecantsStock = (item?: DecantCapableItem | null): number => {

@@ -144,11 +144,12 @@ describe.runIf(hasEmulator)('Módulo Entregas — Pruebas reales en Firestore Em
     const skinSnap = await getDoc(doc(activeDb, 'inventory', seedSkincare.id));
     expect(skinSnap.data()?.units).toBe(3);
 
-    // public_catalog synced without private cost fields
+    // public_catalog synced without private cost fields or internal decant fields
     const pubPerf = await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id));
     expect(pubPerf.exists()).toBe(true);
     expect(pubPerf.data()?.units).toBe(3);
-    expect(pubPerf.data()?.decants5ml).toBe(6);
+    expect(pubPerf.data()?.hasDecants).toBeUndefined();
+    expect(pubPerf.data()?.decants5ml).toBeUndefined();
     expect(pubPerf.data()?.priceBs).toBeUndefined();
     expect(pubPerf.data()?.wholesalePrice).toBeUndefined();
 

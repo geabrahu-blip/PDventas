@@ -11,14 +11,23 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import localforage from 'localforage';
-import { getAllPublicInventoryItems, getCatalogConfig } from '../services/db';
-import { normalizeText } from '../utils/textUtils';
+import {
+  getCatalogConfig,
+  getPublicCatalogItemsByIds,
+  subscribePublicCatalogItems,
+} from '../services/db';
+import { PublicCatalogItem } from '../types';
 import { getEffectiveOriginalPrice } from '../utils/pricing';
 import {
-  getAvailableDecants,
   isSealedAvailable,
   isVisibleInPublicCatalog,
 } from '../utils/decants';
+import {
+  dedupeCatalogProductsById,
+  evaluateCartItemAvailability,
+  filterCatalogProductsByQuery,
+  matchesFeaturedBrand,
+} from '../utils/catalogFilters';
 import ProductCarousel from '../components/ProductCarousel';
 import { useToast } from '../context/ToastContext';
 
@@ -67,10 +76,11 @@ interface CartItem {
 
 const Catalog = () => {
   // === ALL HOOKS AT THE TOP (React Rules of Hooks) ===
-  const [allProducts, setAllProducts] = useState<any[]>([]);
+  const [allProducts, setAllProducts] = useState<PublicCatalogItem[]>([]);
   const [featuredBrands, setFeaturedBrands] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isRevalidating, setIsRevalidating] = useState(false);
+  const [hasLiveSnapshot, setHasLiveSnapshot] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Navigation / Search state
@@ -85,13 +95,17 @@ const Catalog = () => {
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Product Quick-View Bottom-Sheet / Modal state
-  const [selectedProduct, setSelectedProduct] = useState<any | null>(null);
+  const [selectedProduct, setSelectedProduct] = useState<PublicCatalogItem | null>(null);
+  const [selectedProductOutOfStock, setSelectedProductOutOfStock] = useState(false);
   const [modalQuantity, setModalQuantity] = useState(1);
 
   // Cart & Location state
   const [cart, setCart] = useState<CartItem[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
+  const [isValidatingCheckout, setIsValidatingCheckout] = useState(false);
   const [isLocationModalOpen, setIsLocationModalOpen] = useState(false);
+  const notifiedOutOfStockIdsRef = useRef<Set<string>>(new Set());
+  const selectedOutOfStockNotifiedRef = useRef<string | null>(null);
 
   const { showToast } = useToast();
 
@@ -107,10 +121,17 @@ const Catalog = () => {
     }
   }, [isSearchOpen]);
 
-  // Reset modal quantity & bind Escape key when product modal is open
+  // Reset modal quantity & bind Escape key when product modal opens/changes product
+  const selectedProductId = selectedProduct?.id ?? null;
   useEffect(() => {
-    if (!selectedProduct) return;
+    if (!selectedProductId) {
+      setSelectedProductOutOfStock(false);
+      selectedOutOfStockNotifiedRef.current = null;
+      return;
+    }
     setModalQuantity(1);
+    setSelectedProductOutOfStock(false);
+    selectedOutOfStockNotifiedRef.current = null;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -119,108 +140,172 @@ const Catalog = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedProduct]);
+  }, [selectedProductId]);
 
   // Reset visible count whenever search/view changes
   useEffect(() => {
     setVisibleCount(PAGE_SIZE);
   }, [searchQuery, isViewingAllCatalog]);
 
-  // Stale-While-Revalidate (Option 3B) with localforage + unified Promise.all fetch
+  // Real-time catalog subscription (single onSnapshot) + localforage instant initial paint
   useEffect(() => {
     let isMounted = true;
+    let hasReceivedLiveData = false;
+    let latestBrands: string[] = [];
 
-    const loadCatalogSWR = async () => {
-      let hydratedFromCache = false;
-
-      // 1. Instant paint from IndexedDB (localforage) if available
+    const hydrateFromLocalCache = async () => {
       try {
         const cached = await localforage.getItem<CatalogCachePayload>(CATALOG_CACHE_KEY);
-        if (isMounted && cached && Array.isArray(cached.items) && cached.items.length > 0) {
-          const validCachedItems = cached.items.filter((item: any) =>
-            isVisibleInPublicCatalog(item)
-          );
+        if (
+          isMounted &&
+          !hasReceivedLiveData &&
+          cached &&
+          Array.isArray(cached.items) &&
+          cached.items.length > 0
+        ) {
+          const validCachedItems = dedupeCatalogProductsById(cached.items);
           if (validCachedItems.length > 0) {
             setAllProducts(validCachedItems);
-            setFeaturedBrands(Array.isArray(cached.featuredBrands) ? cached.featuredBrands : []);
+            if (Array.isArray(cached.featuredBrands) && latestBrands.length === 0) {
+              latestBrands = cached.featuredBrands;
+              setFeaturedBrands(cached.featuredBrands);
+            }
             setIsLoading(false);
-            hydratedFromCache = true;
           }
         }
       } catch (cacheErr) {
         console.warn("Could not read catalog cache:", cacheErr);
       }
+    };
 
-      // 2. Revalidate in background (or initial load on first visit) in a single parallel batch
+    const loadCatalogConfig = async () => {
       try {
-        if (isMounted) setIsRevalidating(true);
-        const [items, config] = await Promise.all([
-          getAllPublicInventoryItems(),
-          getCatalogConfig().catch(() => ({ featuredBrands: [] })),
-        ]);
-
-        const availableItems = items.filter((item: any) => isVisibleInPublicCatalog(item));
+        const config = await getCatalogConfig();
         const brands = Array.isArray(config?.featuredBrands) ? config.featuredBrands : [];
-
         if (isMounted) {
-          setAllProducts(availableItems);
+          latestBrands = brands;
           setFeaturedBrands(brands);
-          setErrorMsg(null);
-          setIsLoading(false);
         }
-
-        // Persist fresh data for instant subsequent visits
-        localforage
-          .setItem<CatalogCachePayload>(CATALOG_CACHE_KEY, {
-            items: availableItems,
-            featuredBrands: brands,
-            updatedAt: Date.now(),
-          })
-          .catch((saveErr) => console.warn("Could not save catalog cache:", saveErr));
-      } catch (error: any) {
-        console.error("Error loading public catalog:", error);
-        if (isMounted && !hydratedFromCache) {
-          const errorStr = String(error?.message || error);
-          setErrorMsg(errorStr || "Error al conectar con la base de datos.");
-          setIsLoading(false);
-        }
-      } finally {
-        if (isMounted) setIsRevalidating(false);
+      } catch (configErr) {
+        console.warn("Could not load catalog config:", configErr);
       }
     };
 
-    loadCatalogSWR();
+    setIsRevalidating(true);
+    hydrateFromLocalCache();
+    loadCatalogConfig();
+
+    const unsubscribe = subscribePublicCatalogItems(
+      (items, meta) => {
+        if (!isMounted) return;
+        const availableItems = dedupeCatalogProductsById(items);
+        hasReceivedLiveData = true;
+        setAllProducts(availableItems);
+        setHasLiveSnapshot(true);
+        setErrorMsg(null);
+        setIsLoading(false);
+
+        if (!meta.fromCache) {
+          setIsRevalidating(false);
+          localforage
+            .setItem<CatalogCachePayload>(CATALOG_CACHE_KEY, {
+              items: availableItems,
+              featuredBrands: latestBrands,
+              updatedAt: Date.now(),
+            })
+            .catch((saveErr) => console.warn("Could not save catalog cache:", saveErr));
+        }
+      },
+      (error) => {
+        if (!isMounted) return;
+        const errorStr = String(error?.message || error);
+        setErrorMsg(
+          errorStr
+            ? `No se pudo sincronizar el catálogo en tiempo real: ${errorStr}`
+            : "Error al conectar con la base de datos."
+        );
+        setIsRevalidating(false);
+        setIsLoading(false);
+      }
+    );
 
     return () => {
       isMounted = false;
+      unsubscribe();
     };
   }, []);
 
-  // Dedup + search filter logic (instant client-side across all loaded products)
+  const liveProductMap = useMemo(() => {
+    const map = new Map<string, PublicCatalogItem>();
+    for (const p of allProducts) {
+      if (p.id) map.set(p.id, p);
+    }
+    return map;
+  }, [allProducts]);
+
+  // Keep open Quick-View modal synchronized with live stock updates
+  useEffect(() => {
+    if (!selectedProductId || !hasLiveSnapshot) return;
+    const live = liveProductMap.get(selectedProductId);
+    if (!live || !isVisibleInPublicCatalog(live)) {
+      setSelectedProductOutOfStock(true);
+      if (selectedOutOfStockNotifiedRef.current !== selectedProductId) {
+        selectedOutOfStockNotifiedRef.current = selectedProductId;
+        showToast('Este producto se agotó y ya no está disponible.', 'error');
+      }
+      return;
+    }
+
+    setSelectedProductOutOfStock(false);
+    selectedOutOfStockNotifiedRef.current = null;
+    setSelectedProduct((prev) => (prev && prev.id === live.id ? live : prev));
+    if (isSealedAvailable(live)) {
+      setModalQuantity((q) => Math.min(Math.max(1, q), Number(live.units || 1)));
+    }
+  }, [liveProductMap, selectedProductId, hasLiveSnapshot, showToast]);
+
+  // Keep cart products synchronized with live stock updates and warn if any item sells out
+  useEffect(() => {
+    if (!hasLiveSnapshot || cart.length === 0) return;
+
+    const newlyOutOfStock: string[] = [];
+    let needsUpdate = false;
+    const nextCart = cart.map((entry) => {
+      const live = liveProductMap.get(entry.product.id);
+      if (live) {
+        notifiedOutOfStockIdsRef.current.delete(entry.product.id);
+        if (live !== entry.product) {
+          needsUpdate = true;
+          return { ...entry, product: live };
+        }
+        return entry;
+      }
+      if (!notifiedOutOfStockIdsRef.current.has(entry.product.id)) {
+        notifiedOutOfStockIdsRef.current.add(entry.product.id);
+        newlyOutOfStock.push(entry.product.name);
+      }
+      return entry;
+    });
+
+    if (needsUpdate) {
+      setCart(nextCart);
+    }
+    for (const productName of newlyOutOfStock) {
+      showToast(
+        `"${productName}" se agotó y ya no está disponible.`,
+        'error'
+      );
+    }
+  }, [liveProductMap, hasLiveSnapshot, cart, showToast]);
+
+  // Search filter + ID-based deduplication (never discards distinct products with same name/brand/capacity)
   const dedupedProducts = useMemo(() => {
     const filtered =
       isSearching && searchQuery.trim() !== ''
-        ? allProducts.filter((p) => {
-            const searchNorm = normalizeText(searchQuery);
-            return (
-              normalizeText(p.name).includes(searchNorm) ||
-              normalizeText(p.brand).includes(searchNorm) ||
-              normalizeText(p.categoryType).includes(searchNorm) ||
-              normalizeText(p.gender).includes(searchNorm)
-            );
-          })
+        ? filterCatalogProductsByQuery(allProducts, searchQuery)
         : allProducts;
 
-    const seen = new Set<string>();
-    const result: any[] = [];
-    for (const p of filtered) {
-      const key = `${p.name}-${p.brand}-${p.capacity}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        result.push(p);
-      }
-    }
-    return result;
+    return dedupeCatalogProductsById(filtered);
   }, [allProducts, searchQuery, isSearching]);
 
   // Carousel datasets for home pure state
@@ -239,7 +324,7 @@ const Catalog = () => {
     const brandCarousels = featuredBrands
       .map((brandName) => {
         const products = allProducts
-          .filter((p) => p.brand?.toLowerCase() === brandName.toLowerCase())
+          .filter((p) => matchesFeaturedBrand(p.brand, brandName))
           .slice(0, 10);
         return { name: brandName, products };
       })
@@ -290,27 +375,47 @@ const Catalog = () => {
     setIsViewingAllCatalog(false);
   };
 
-  const addToCart = (product: any, quantityToAdd: number = 1) => {
+  const addToCart = (product: PublicCatalogItem, quantityToAdd: number = 1) => {
+    const live = hasLiveSnapshot ? liveProductMap.get(product.id) : product;
+    if (!live || !isVisibleInPublicCatalog(live) || !isSealedAvailable(live)) {
+      showToast(`"${product.name}" ya no tiene stock disponible.`, 'error');
+      return;
+    }
+
+    const maxAvailable = Number(live.units || 0);
+    const existingItem = cart.find((item) => item.product.id === live.id);
+    const currentQty = existingItem ? existingItem.quantity : 0;
+    const requestedTotal = currentQty + quantityToAdd;
+
+    if (requestedTotal > maxAvailable) {
+      showToast(
+        `Solo quedan ${maxAvailable} unidad(es) disponibles de ${live.name}.`,
+        'error'
+      );
+      return;
+    }
+
     setCart((prev) => {
-      const existing = prev.find((item) => item.product.id === product.id);
+      const existing = prev.find((item) => item.product.id === live.id);
       if (existing) {
         return prev.map((item) =>
-          item.product.id === product.id
-            ? { ...item, quantity: item.quantity + quantityToAdd }
+          item.product.id === live.id
+            ? { ...item, product: live, quantity: item.quantity + quantityToAdd }
             : item
         );
       }
-      return [...prev, { product, quantity: quantityToAdd }];
+      return [...prev, { product: live, quantity: quantityToAdd }];
     });
     showToast(
       quantityToAdd > 1
-        ? `${quantityToAdd}x ${product.name} agregados al carrito`
-        : `${product.name} agregado al carrito`,
+        ? `${quantityToAdd}x ${live.name} agregados al carrito`
+        : `${live.name} agregado al carrito`,
       'success'
     );
   };
 
   const removeFromCart = (productId: string) => {
+    notifiedOutOfStockIdsRef.current.delete(productId);
     setCart((prev) => prev.filter((item) => item.product.id !== productId));
   };
 
@@ -319,31 +424,105 @@ const Catalog = () => {
       prev.map((item) => {
         if (item.product.id === productId) {
           const newQ = item.quantity + delta;
-          return { ...item, quantity: newQ > 0 ? newQ : 1 };
+          if (newQ <= 0) return { ...item, quantity: 1 };
+          const live = hasLiveSnapshot ? liveProductMap.get(productId) : item.product;
+          if (delta > 0 && live && isSealedAvailable(live)) {
+            const maxUnits = Number(live.units || 0);
+            if (newQ > maxUnits) {
+              showToast(
+                `Solo quedan ${maxUnits} unidad(es) disponibles de ${live.name}.`,
+                'error'
+              );
+              return { ...item, quantity: maxUnits };
+            }
+          }
+          return { ...item, quantity: newQ };
         }
         return item;
       })
     );
   };
 
+  const cartAvailability = useMemo(() => {
+    return cart.map((item) => {
+      const live = hasLiveSnapshot ? liveProductMap.get(item.product.id) : item.product;
+      return {
+        item,
+        availability: evaluateCartItemAvailability(live, item.quantity),
+      };
+    });
+  }, [cart, liveProductMap, hasLiveSnapshot]);
+
+  const hasCartAvailabilityIssues = useMemo(
+    () => cartAvailability.some(({ availability }) => !availability.canFulfillSealed),
+    [cartAvailability]
+  );
+
   const cartTotal = cart.reduce((total, item) => {
     const price = item.product.sellingPrice;
     return total + (price || 0) * item.quantity;
   }, 0);
 
-  const handleCheckout = () => {
-    if (cart.length === 0) return;
+  const handleCheckout = async () => {
+    if (cart.length === 0 || isValidatingCheckout) return;
 
-    let message = `¡Hola! Me gustaría hacer un pedido:\n\n`;
-    cart.forEach((item) => {
-      const { product, quantity } = item;
-      const price = product.sellingPrice;
-      message += `- ${quantity}x ${product.name} ${product.brand ? `(${product.brand})` : ''} - Bs. ${(price || 0).toFixed(2)}\n`;
-    });
-    message += `\nTotal: Bs. ${cartTotal.toFixed(2)}`;
+    setIsValidatingCheckout(true);
+    try {
+      const freshById = await getPublicCatalogItemsByIds(
+        cart.map((item) => item.product.id)
+      );
 
-    const encoded = encodeURIComponent(message);
-    window.open(`https://wa.me/${WHATSAPP_NUMBER}?text=${encoded}`, '_blank');
+      const issues: string[] = [];
+      const updatedCart: CartItem[] = [];
+
+      for (const item of cart) {
+        const fresh = freshById.get(item.product.id) ?? null;
+        const check = evaluateCartItemAvailability(fresh, item.quantity);
+
+        if (check.status === 'out_of_stock') {
+          issues.push(`${item.product.name} (agotado)`);
+          updatedCart.push(item);
+        } else if (check.status === 'insufficient_stock') {
+          issues.push(`${item.product.name} (solo quedan ${check.availableSealed})`);
+          updatedCart.push(fresh ? { ...item, product: fresh } : item);
+        } else {
+          updatedCart.push(fresh ? { ...item, product: fresh } : item);
+        }
+      }
+
+      setCart(updatedCart);
+
+      if (issues.length > 0) {
+        showToast(
+          `Disponibilidad actualizada — revisa tu carrito: ${issues.join(', ')}`,
+          'error'
+        );
+        return;
+      }
+
+      let message = `¡Hola! Me gustaría hacer un pedido:\n\n`;
+      updatedCart.forEach((item) => {
+        const { product, quantity } = item;
+        const price = product.sellingPrice;
+        message += `- ${quantity}x ${product.name} ${product.brand ? `(${product.brand})` : ''} - Bs. ${(price || 0).toFixed(2)}\n`;
+      });
+      const verifiedTotal = updatedCart.reduce(
+        (sum, item) => sum + (item.product.sellingPrice || 0) * item.quantity,
+        0
+      );
+      message += `\nTotal: Bs. ${verifiedTotal.toFixed(2)}`;
+
+      const encoded = encodeURIComponent(message);
+      window.open(`https://wa.me/${WHATSAPP_NUMBER}?text=${encoded}`, '_blank');
+    } catch (error) {
+      console.error('Error revalidating cart stock before checkout:', error);
+      showToast(
+        'No se pudo verificar el stock en tiempo real. Intenta nuevamente.',
+        'error'
+      );
+    } finally {
+      setIsValidatingCheckout(false);
+    }
   };
 
   // === CONDITIONAL LOADING RENDER (Option L1: 3D spinning Christmas logo) ===
@@ -393,9 +572,6 @@ const Catalog = () => {
           ((modalOriginalPrice - selectedProduct.sellingPrice) / modalOriginalPrice) * 100
         )
       : 0;
-  const modalEnabledDecants = selectedProduct
-    ? getAvailableDecants(selectedProduct).filter((d) => d.price > 0)
-    : [];
 
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col font-sans relative">
@@ -661,8 +837,6 @@ const Catalog = () => {
                         hasDiscount && originalPrice
                           ? Math.round(((originalPrice - displayPrice) / originalPrice) * 100)
                           : 0;
-                      const enabledDecants = getAvailableDecants(product).filter((d) => d.price > 0);
-                      const sealedInStock = isSealedAvailable(product);
 
                       return (
                         <div
@@ -722,24 +896,6 @@ const Catalog = () => {
                                     {product.categoryType}
                                   </span>
                                 )}
-                              </div>
-                            )}
-
-                            {enabledDecants.length > 0 && (
-                              <div className="flex flex-wrap gap-1 mb-1.5">
-                                {!sealedInStock && (
-                                  <span className="bg-amber-50 border border-amber-200 text-amber-800 text-[8px] sm:text-[9px] px-1.5 py-0.5 rounded-full font-semibold">
-                                    Solo decants
-                                  </span>
-                                )}
-                                {enabledDecants.map((decant) => (
-                                  <span
-                                    key={decant.size}
-                                    className="bg-purple-50 border border-purple-100 text-purple-700 text-[8px] sm:text-[9px] px-1.5 py-0.5 rounded-full font-semibold"
-                                  >
-                                    {decant.size} · Bs. {decant.price}
-                                  </span>
-                                ))}
                               </div>
                             )}
 
@@ -872,11 +1028,10 @@ const Catalog = () => {
                   </h2>
                 </div>
 
-                {/* Tags & Decants */}
+                {/* Tags */}
                 {(selectedProduct.capacity ||
                   selectedProduct.categoryType ||
-                  selectedProduct.category ||
-                  modalEnabledDecants.length > 0) && (
+                  selectedProduct.category) && (
                   <div className="flex flex-wrap gap-1.5">
                     {selectedProduct.capacity && (
                       <span className="bg-gray-100 text-gray-700 text-xs px-2.5 py-1 rounded-lg font-semibold">
@@ -894,19 +1049,16 @@ const Catalog = () => {
                           {selectedProduct.category}
                         </span>
                       )}
-                    {!isSealedAvailable(selectedProduct) && modalEnabledDecants.length > 0 && (
-                      <span className="bg-amber-50 border border-amber-200 text-amber-800 text-xs px-2.5 py-1 rounded-lg font-semibold">
-                        Frasco sellado agotado · Solo decants
-                      </span>
-                    )}
-                    {modalEnabledDecants.map((decant) => (
-                      <span
-                        key={decant.size}
-                        className="bg-purple-50 border border-purple-100 text-purple-700 text-xs px-2.5 py-1 rounded-lg font-semibold"
-                      >
-                        Decant {decant.size} · Bs. {decant.price}
-                      </span>
-                    ))}
+                  </div>
+                )}
+
+                {/* Out-of-stock live alert */}
+                {selectedProductOutOfStock && (
+                  <div
+                    role="alert"
+                    className="bg-red-50 border border-red-200 text-red-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm font-semibold"
+                  >
+                    Este producto se agotó y ya no está disponible.
                   </div>
                 )}
 
@@ -923,47 +1075,64 @@ const Catalog = () => {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 bg-gray-100 rounded-xl p-1">
-                    <button
-                      type="button"
-                      onClick={() => setModalQuantity((q) => Math.max(1, q - 1))}
-                      className="w-8 h-8 rounded-lg bg-white text-gray-700 hover:text-primary-600 flex items-center justify-center shadow-sm active:scale-95 transition-all"
-                      aria-label="Disminuir cantidad"
-                    >
-                      <Minus className="h-4 w-4" />
-                    </button>
-                    <span className="w-7 text-center text-sm font-extrabold text-gray-900">
-                      {modalQuantity}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setModalQuantity((q) => q + 1)}
-                      className="w-8 h-8 rounded-lg bg-white text-gray-700 hover:text-primary-600 flex items-center justify-center shadow-sm active:scale-95 transition-all"
-                      aria-label="Aumentar cantidad"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </button>
-                  </div>
+                  {!selectedProductOutOfStock && isSealedAvailable(selectedProduct) && (
+                    <div className="flex items-center gap-2 bg-gray-100 rounded-xl p-1">
+                      <button
+                        type="button"
+                        onClick={() => setModalQuantity((q) => Math.max(1, q - 1))}
+                        className="w-8 h-8 rounded-lg bg-white text-gray-700 hover:text-primary-600 flex items-center justify-center shadow-sm active:scale-95 transition-all"
+                        aria-label="Disminuir cantidad"
+                      >
+                        <Minus className="h-4 w-4" />
+                      </button>
+                      <span className="w-7 text-center text-sm font-extrabold text-gray-900">
+                        {modalQuantity}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={modalQuantity >= Number(selectedProduct.units || 1)}
+                        onClick={() =>
+                          setModalQuantity((q) =>
+                            Math.min(Number(selectedProduct.units || 1), q + 1)
+                          )
+                        }
+                        className="w-8 h-8 rounded-lg bg-white text-gray-700 hover:text-primary-600 flex items-center justify-center shadow-sm active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+                        aria-label="Aumentar cantidad"
+                      >
+                        <Plus className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Actions */}
                 <div className="flex flex-col gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      addToCart(selectedProduct, modalQuantity);
-                      setSelectedProduct(null);
-                    }}
-                    className="w-full bg-primary-600 hover:bg-primary-700 active:scale-[0.99] text-white py-3.5 px-4 rounded-xl font-bold text-sm sm:text-base shadow-md transition-all flex items-center justify-center gap-2"
-                  >
-                    <ShoppingBag className="h-5 w-5" />
-                    Añadir al carrito
-                    {modalQuantity > 1 && (
-                      <span className="opacity-90">
-                        · Bs. {((selectedProduct.sellingPrice || 0) * modalQuantity).toFixed(2)}
-                      </span>
-                    )}
-                  </button>
+                  {selectedProductOutOfStock || !isSealedAvailable(selectedProduct) ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="w-full bg-gray-300 text-gray-600 py-3.5 px-4 rounded-xl font-bold text-sm sm:text-base cursor-not-allowed flex items-center justify-center gap-2"
+                    >
+                      Producto agotado
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        addToCart(selectedProduct, modalQuantity);
+                        setSelectedProduct(null);
+                      }}
+                      className="w-full bg-primary-600 hover:bg-primary-700 active:scale-[0.99] text-white py-3.5 px-4 rounded-xl font-bold text-sm sm:text-base shadow-md transition-all flex items-center justify-center gap-2"
+                    >
+                      <ShoppingBag className="h-5 w-5" />
+                      Añadir al carrito
+                      {modalQuantity > 1 && (
+                        <span className="opacity-90">
+                          · Bs. {((selectedProduct.sellingPrice || 0) * modalQuantity).toFixed(2)}
+                        </span>
+                      )}
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1010,14 +1179,18 @@ const Catalog = () => {
                   </div>
                 ) : (
                   <ul className="space-y-4">
-                    {cart.map((item) => {
+                    {cartAvailability.map(({ item, availability }) => {
                       const displayImage = item.product.image;
                       const displayPrice = item.product.sellingPrice;
+                      const isOutOfStock = availability.status === 'out_of_stock';
+                      const isInsufficient = availability.status === 'insufficient_stock';
 
                       return (
                         <li
                           key={item.product.id}
-                          className="flex gap-4 border-b border-gray-100 pb-4"
+                          className={`flex gap-4 border-b border-gray-100 pb-4 ${
+                            isOutOfStock ? 'opacity-75' : ''
+                          }`}
                         >
                           <div className="h-16 w-16 bg-gray-50 rounded-lg overflow-hidden flex-shrink-0 flex items-center justify-center">
                             {displayImage ? (
@@ -1035,6 +1208,16 @@ const Catalog = () => {
                               {item.product.name}
                             </h3>
                             <p className="text-xs text-gray-500">{item.product.brand}</p>
+                            {isOutOfStock && (
+                              <p className="text-[11px] font-bold text-red-600 mt-1">
+                                Agotado — retíralo del carrito
+                              </p>
+                            )}
+                            {isInsufficient && (
+                              <p className="text-[11px] font-bold text-amber-700 mt-1">
+                                Solo quedan {availability.availableSealed} disponibles
+                              </p>
+                            )}
                             <div className="flex items-center justify-between mt-auto pt-2">
                               <span className="font-bold text-gray-900">
                                 Bs. {(displayPrice || 0).toFixed(2)}
@@ -1044,6 +1227,7 @@ const Catalog = () => {
                                   type="button"
                                   onClick={() => updateQuantity(item.product.id, -1)}
                                   className="text-gray-500 hover:text-gray-700"
+                                  aria-label={`Disminuir ${item.product.name}`}
                                 >
                                   <Minus className="h-3 w-3" />
                                 </button>
@@ -1052,8 +1236,13 @@ const Catalog = () => {
                                 </span>
                                 <button
                                   type="button"
+                                  disabled={
+                                    isOutOfStock ||
+                                    item.quantity >= availability.availableSealed
+                                  }
                                   onClick={() => updateQuantity(item.product.id, 1)}
-                                  className="text-gray-500 hover:text-gray-700"
+                                  className="text-gray-500 hover:text-gray-700 disabled:opacity-30 disabled:cursor-not-allowed"
+                                  aria-label={`Aumentar ${item.product.name}`}
                                 >
                                   <Plus className="h-3 w-3" />
                                 </button>
@@ -1064,6 +1253,7 @@ const Catalog = () => {
                             type="button"
                             onClick={() => removeFromCart(item.product.id)}
                             className="text-gray-400 hover:text-red-500 flex-shrink-0"
+                            aria-label={`Eliminar ${item.product.name} del carrito`}
                           >
                             <X className="h-4 w-4" />
                           </button>
@@ -1075,6 +1265,14 @@ const Catalog = () => {
               </div>
 
               <div className="border-t border-gray-200 p-4 bg-gray-50">
+                {hasCartAvailabilityIssues && (
+                  <div
+                    role="alert"
+                    className="mb-3 rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs font-semibold text-red-700"
+                  >
+                    Algunos productos del carrito se agotaron o cambiaron de stock. Ajusta o retira los ítems marcados para continuar.
+                  </div>
+                )}
                 <div className="flex justify-between text-base font-bold text-gray-900 mb-4">
                   <p>Total</p>
                   <p>Bs. {cartTotal.toFixed(2)}</p>
@@ -1082,7 +1280,9 @@ const Catalog = () => {
                 <button
                   type="button"
                   onClick={handleCheckout}
-                  disabled={cart.length === 0}
+                  disabled={
+                    cart.length === 0 || hasCartAvailabilityIssues || isValidatingCheckout
+                  }
                   className="w-full bg-[#25D366] hover:bg-[#1DA851] text-white flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-bold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <svg
@@ -1094,7 +1294,7 @@ const Catalog = () => {
                   >
                     <path d="M13.601 2.326A7.854 7.854 0 0 0 7.994 0C3.627 0 .068 3.558.064 7.926c0 1.399.366 2.76 1.057 3.965L0 16l4.204-1.102a7.933 7.933 0 0 0 3.79.965h.004c4.368 0 7.926-3.558 7.93-7.93A7.898 7.898 0 0 0 13.6 2.326zM7.994 14.521a6.573 6.573 0 0 1-3.356-.92l-.24-.144-2.494.654.666-2.433-.156-.251a6.56 6.56 0 0 1-1.007-3.505c0-3.626 2.957-6.584 6.591-6.584a6.56 6.56 0 0 1 4.66 1.931 6.557 6.557 0 0 1 1.928 4.66c-.004 3.639-2.961 6.592-6.592 6.592zm3.615-4.934c-.197-.099-1.17-.578-1.353-.646-.182-.065-.315-.099-.445.099-.133.197-.513.646-.627.775-.114.133-.232.148-.43.05-.197-.1-.836-.308-1.592-.985-.59-.525-.985-1.175-1.103-1.372-.114-.198-.011-.304.088-.403.087-.088.197-.232.296-.346.1-.114.133-.198.198-.33.065-.134.034-.248-.015-.347-.05-.099-.445-1.076-.612-1.47-.16-.389-.323-.335-.445-.34-.114-.007-.247-.007-.38-.007a.729.729 0 0 0-.529.247c-.182.198-.691.677-.691 1.654 0 .977.71 1.916.81 2.049.098.133 1.394 2.132 3.383 2.992.47.205.84.326 1.129.418.475.152.904.129 1.246.08.38-.058 1.171-.48 1.338-.943.164-.464.164-.86.114-.943-.049-.084-.182-.133-.38-.232z" />
                   </svg>
-                  Pedir por WhatsApp
+                  {isValidatingCheckout ? 'Verificando stock...' : 'Pedir por WhatsApp'}
                 </button>
               </div>
             </div>

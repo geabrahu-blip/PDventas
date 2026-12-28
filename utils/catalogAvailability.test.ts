@@ -51,12 +51,12 @@ describe('Disponibilidad real del catálogo (M2)', () => {
     expect(isVisibleInPublicCatalog(skincare)).toBe(true);
   });
 
-  it('producto sin stock sellado (0) pero con decants habilitados > 0 sigue visible', () => {
+  it('producto sin stock sellado (0) pero con decants habilitados > 0 sigue disponible internamente pero OCULTO en catálogo público', () => {
     const perfume = makePerfume({ units: 0, decants5ml: 4, decants10ml: 0 });
     expect(isSealedAvailable(perfume)).toBe(false);
     expect(hasAvailableDecants(perfume)).toBe(true);
     expect(hasRealAvailability(perfume)).toBe(true);
-    expect(isVisibleInPublicCatalog(perfume)).toBe(true);
+    expect(isVisibleInPublicCatalog(perfume)).toBe(false);
   });
 
   it('producto sin stock en ninguna presentación NO está disponible ni visible', () => {
@@ -93,7 +93,7 @@ describe('Disponibilidad real del catálogo (M2)', () => {
     expect(isVisibleInPublicCatalog(noStock)).toBe(false);
   });
 
-  it('mantiene compatibilidad con documentos antiguos sin campo hidden ni flags por tamaño', () => {
+  it('mantiene compatibilidad con documentos antiguos sin campo hidden ni flags por tamaño (decants solo internos)', () => {
     const legacyPerfume: Partial<InventoryItem> = {
       id: 'legacy-1',
       categoryType: 'Perfumes',
@@ -102,7 +102,7 @@ describe('Disponibilidad real del catálogo (M2)', () => {
       decants5ml: 2,
       decant5mlPrice: 40,
     };
-    expect(isVisibleInPublicCatalog(legacyPerfume)).toBe(true);
+    expect(isVisibleInPublicCatalog(legacyPerfume)).toBe(false);
     expect(getAvailableDecants(legacyPerfume).map((d) => d.size)).toEqual(['5ml']);
   });
 });

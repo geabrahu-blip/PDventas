@@ -128,18 +128,11 @@ describe.runIf(hasEmulator)('M2 Disponibilidad real del catálogo — Firestore 
         categoryType: seedPerfume.categoryType,
         image: seedPerfume.image,
         sellingPrice: seedPerfume.sellingPrice,
-        hasDecants: true,
-        decant5mlEnabled: true,
-        decants5ml: 2,
-        decant5mlPrice: 40,
-        decant10mlEnabled: true,
-        decants10ml: 1,
-        decant10mlPrice: 75,
       });
     });
   });
 
-  it('1. Venta sellada agota frasco cerrado (1->0) pero con decants > 0 mantiene public_catalog', async () => {
+  it('1. Venta sellada agota frasco cerrado (1->0) y retira public_catalog aunque queden decants en inventory', async () => {
     activeDb = testEnv.authenticatedContext(SELLER_UID).firestore();
     const { processPOSSale } = await import('../services/db');
 
@@ -155,26 +148,27 @@ describe.runIf(hasEmulator)('M2 Disponibilidad real del catálogo — Firestore 
     );
 
     const pubSnap = await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id));
-    expect(pubSnap.exists()).toBe(true);
-    expect(pubSnap.data()?.units).toBe(0);
-    expect(pubSnap.data()?.decants5ml).toBe(2);
-    expect(pubSnap.data()?.decants10ml).toBe(1);
-    expect(pubSnap.data()?.priceBs).toBeUndefined();
+    expect(pubSnap.exists()).toBe(false);
+
+    // En inventory los decants y datos internos permanecen intactos
+    const invSnap = await getDoc(doc(activeDb, 'inventory', seedPerfume.id));
+    expect(invSnap.exists()).toBe(true);
+    expect(invSnap.data()?.units).toBe(0);
+    expect(invSnap.data()?.decants5ml).toBe(2);
+    expect(invSnap.data()?.decants10ml).toBe(1);
+    expect(invSnap.data()?.image).toBe(seedPerfume.image);
   });
 
-  it('2. Venta de decants sincroniza public_catalog y retira el doc al agotarse todas las presentaciones', async () => {
+  it('2. Venta de decants con frasco sellado disponible mantiene public_catalog sin exponer campos de decants', async () => {
     activeDb = testEnv.authenticatedContext(SELLER_UID).firestore();
     const { processPOSSale } = await import('../services/db');
 
-    // Agota sellado y 5ml, queda 10ml = 1
+    // Venta de decant 5ml mientras sigue habiendo 1 frasco sellado
     await processPOSSale(
       'Cliente 1',
-      [
-        { productId: seedPerfume.id, name: seedPerfume.name, quantity: 1, price: 320, subtotal: 320, variationType: 'sealed' },
-        { productId: seedPerfume.id, name: seedPerfume.name, quantity: 2, price: 40, subtotal: 80, variationType: '5ml' },
-      ],
-      400,
-      400,
+      [{ productId: seedPerfume.id, name: seedPerfume.name, quantity: 2, price: 40, subtotal: 80, variationType: '5ml' }],
+      80,
+      80,
       0,
       'Cash',
       SELLER_UID,
@@ -183,19 +177,21 @@ describe.runIf(hasEmulator)('M2 Disponibilidad real del catálogo — Firestore 
 
     let pubSnap = await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id));
     expect(pubSnap.exists()).toBe(true);
-    expect(pubSnap.data()?.units).toBe(0);
-    expect(pubSnap.data()?.decants5ml).toBe(0);
-    expect(pubSnap.data()?.decants10ml).toBe(1);
+    expect(pubSnap.data()?.units).toBe(1);
+    expect(pubSnap.data()?.hasDecants).toBeUndefined();
+    expect(pubSnap.data()?.decants5ml).toBeUndefined();
+    expect(pubSnap.data()?.decants10ml).toBeUndefined();
+    expect(pubSnap.data()?.priceBs).toBeUndefined();
 
-    // Vendedor NO puede borrar public_catalog mientras quede 10ml > 0
+    // Vendedor NO puede borrar public_catalog mientras quede units > 0
     await assertFails(deleteDoc(doc(activeDb, 'public_catalog', seedPerfume.id)));
 
-    // Agota el último decant 10ml -> se retira de public_catalog sin borrar inventory
+    // Venta del último frasco sellado -> se retira de public_catalog sin borrar inventory ni decants
     await processPOSSale(
       'Cliente 2',
-      [{ productId: seedPerfume.id, name: seedPerfume.name, quantity: 1, price: 75, subtotal: 75, variationType: '10ml' }],
-      75,
-      75,
+      [{ productId: seedPerfume.id, name: seedPerfume.name, quantity: 1, price: 320, subtotal: 320, variationType: 'sealed' }],
+      320,
+      320,
       0,
       'QR',
       SELLER_UID,
@@ -207,6 +203,7 @@ describe.runIf(hasEmulator)('M2 Disponibilidad real del catálogo — Firestore 
 
     const invSnap = await getDoc(doc(activeDb, 'inventory', seedPerfume.id));
     expect(invSnap.exists()).toBe(true);
+    expect(invSnap.data()?.decants10ml).toBe(1);
     expect(invSnap.data()?.image).toBe(seedPerfume.image);
   });
 
@@ -251,31 +248,205 @@ describe.runIf(hasEmulator)('M2 Disponibilidad real del catálogo — Firestore 
     expect(pubSnap.data()?.units).toBe(3);
   });
 
-  it('5. Entrega y ajuste de decants con units=0 sincronizan public_catalog', async () => {
+  it('5. Entrega de decants con units=0 actualiza inventory pero NO publica en public_catalog; entrega sellada sí publica', async () => {
     activeDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
     const { adjustProductStock, createDelivery, voidDelivery } = await import('../services/db');
 
-    // Vaciamos todo el stock del perfume
+    // Vaciamos el stock sellado -> se retira del catálogo público aunque queden decants internos
     await adjustProductStock(seedPerfume.id, -1, '2026-12-18', 'Ajuste', 'sealed');
-    await adjustProductStock(seedPerfume.id, -2, '2026-12-18', 'Ajuste', '5ml');
-    await adjustProductStock(seedPerfume.id, -1, '2026-12-18', 'Ajuste', '10ml');
     expect((await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id))).exists()).toBe(false);
 
-    // Entrega solo de decants 5ml republica el perfume con units=0
-    const deliv = await createDelivery(
+    // Entrega solo de decants 5ml actualiza inventory pero NO publica el perfume en public_catalog
+    const delivDecant = await createDelivery(
       [{ productId: seedPerfume.id, name: seedPerfume.name, categoryType: 'Perfumes', variationType: '5ml', quantity: 3 }],
       'Reposición decants',
       undefined,
       ADMIN_USER
     );
-    let pubSnap = await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id));
-    expect(pubSnap.exists()).toBe(true);
-    expect(pubSnap.data()?.units).toBe(0);
-    expect(pubSnap.data()?.decants5ml).toBe(3);
+    expect((await getDoc(doc(activeDb, 'inventory', seedPerfume.id))).data()?.decants5ml).toBe(5);
+    expect((await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id))).exists()).toBe(false);
 
-    // Anular esa entrega vuelve a retirar de public_catalog
-    await voidDelivery(deliv.id, 'Anulación de prueba', ADMIN_USER);
-    pubSnap = await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id));
-    expect(pubSnap.exists()).toBe(false);
+    // Anular esa entrega de decants mantiene inventory consistente y catálogo oculto
+    await voidDelivery(delivDecant.id, 'Anulación de prueba', ADMIN_USER);
+    expect((await getDoc(doc(activeDb, 'inventory', seedPerfume.id))).data()?.decants5ml).toBe(2);
+    expect((await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id))).exists()).toBe(false);
+
+    // Entrega de frasco sellado sí vuelve a publicar en public_catalog sin exponer decants
+    const delivSealed = await createDelivery(
+      [{ productId: seedPerfume.id, name: seedPerfume.name, categoryType: 'Perfumes', variationType: 'sealed', quantity: 2 }],
+      'Reposición sellado',
+      undefined,
+      ADMIN_USER
+    );
+    const pubSnap = await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id));
+    expect(pubSnap.exists()).toBe(true);
+    expect(pubSnap.data()?.units).toBe(2);
+    expect(pubSnap.data()?.hasDecants).toBeUndefined();
+    expect(pubSnap.data()?.decants5ml).toBeUndefined();
+
+    await voidDelivery(delivSealed.id, 'Anulación sellado', ADMIN_USER);
+    expect((await getDoc(doc(activeDb, 'public_catalog', seedPerfume.id))).exists()).toBe(false);
+  });
+
+  it('6. Tiempo real (onSnapshot): cliente abierto recibe transiciones 2->1, 1->0 y 0->1, y cliente nuevo ve estado actualizado', async () => {
+    const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+    const sellerDb = testEnv.authenticatedContext(SELLER_UID).firestore();
+    const publicDb = testEnv.unauthenticatedContext().firestore();
+
+    // Sembrar producto con stock 2 en inventory y public_catalog
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const seedDb = ctx.firestore();
+      await setDoc(doc(seedDb, 'inventory', 'rt-prod-1'), {
+        ...seedSkincare,
+        id: 'rt-prod-1',
+        name: 'Serum Realtime',
+        units: 2,
+      });
+      await setDoc(doc(seedDb, 'public_catalog', 'rt-prod-1'), {
+        id: 'rt-prod-1',
+        productId: seedSkincare.productId,
+        storeId: 'bodega',
+        units: 2,
+        name: 'Serum Realtime',
+        brand: seedSkincare.brand,
+        categoryType: seedSkincare.categoryType,
+        image: seedSkincare.image,
+        sellingPrice: seedSkincare.sellingPrice,
+      });
+    });
+
+    const { subscribePublicCatalogItems, processPOSSale, adjustProductStock, getPublicCatalogItemsByIds } =
+      await import('../services/db');
+
+    // Cliente público A abre el catálogo (onSnapshot)
+    activeDb = publicDb;
+    const snapshots: Array<Array<{ id: string; units: number }>> = [];
+    const waitForCondition = (predicate: (items: Array<{ id: string; units: number }>) => boolean) =>
+      new Promise<void>((resolvePromise, rejectPromise) => {
+        const timeout = setTimeout(() => rejectPromise(new Error('Timeout waiting for onSnapshot')), 5000);
+        const check = () => {
+          const last = snapshots[snapshots.length - 1];
+          if (last && predicate(last)) {
+            clearTimeout(timeout);
+            resolvePromise();
+          }
+        };
+        const interval = setInterval(() => {
+          const last = snapshots[snapshots.length - 1];
+          if (last && predicate(last)) {
+            clearInterval(interval);
+            clearTimeout(timeout);
+            resolvePromise();
+          }
+        }, 25);
+        check();
+      });
+
+    const unsubscribe = subscribePublicCatalogItems((items) => {
+      snapshots.push(items.map((i) => ({ id: i.id, units: i.units })));
+    });
+
+    try {
+      await waitForCondition((items) => items.some((i) => i.id === 'rt-prod-1' && i.units === 2));
+
+      // Venta POS desde otro dispositivo (2 -> 1)
+      activeDb = sellerDb;
+      await processPOSSale(
+        'Cliente POS 1',
+        [{ productId: 'rt-prod-1', name: 'Serum Realtime', quantity: 1, price: 150, subtotal: 150, variationType: 'sealed' }],
+        150,
+        150,
+        0,
+        'Cash',
+        SELLER_UID,
+        'Vendedor Cat'
+      );
+
+      await waitForCondition((items) => items.some((i) => i.id === 'rt-prod-1' && i.units === 1));
+
+      // Venta POS de última unidad (1 -> 0): desaparece en Cliente A en tiempo real
+      await processPOSSale(
+        'Cliente POS 2',
+        [{ productId: 'rt-prod-1', name: 'Serum Realtime', quantity: 1, price: 150, subtotal: 150, variationType: 'sealed' }],
+        150,
+        150,
+        0,
+        'Cash',
+        SELLER_UID,
+        'Vendedor Cat'
+      );
+
+      await waitForCondition((items) => !items.some((i) => i.id === 'rt-prod-1'));
+
+      // Cliente nuevo B consulta después de la venta: confirma que está ausente
+      activeDb = publicDb;
+      const freshAfterSale = await getPublicCatalogItemsByIds(['rt-prod-1']);
+      expect(freshAfterSale.get('rt-prod-1')).toBeNull();
+
+      // Reposición desde inventario (0 -> 1): reaparece automáticamente en Cliente A
+      activeDb = adminDb;
+      await adjustProductStock('rt-prod-1', 1, '2026-12-28', 'Reposición test', 'sealed', ADMIN_USER);
+
+      await waitForCondition((items) => items.some((i) => i.id === 'rt-prod-1' && i.units === 1));
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('7. migrateAllPerfumesDecants sincroniza public_catalog solo si units > 0 y sin exponer decants ni costos', async () => {
+    await testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const seedDb = ctx.firestore();
+      // Perfume legado con units=0 y decants5ml=4 -> NO debe publicarse en public_catalog
+      await setDoc(doc(seedDb, 'inventory', 'legacy-perf-0'), {
+        id: 'legacy-perf-0',
+        productId: 'prod-legacy-0',
+        storeId: 'bodega',
+        units: 0,
+        name: 'Perfume Solo Decants',
+        brand: 'Lattafa',
+        categoryType: 'Perfumes',
+        image: 'https://example.com/p0.webp',
+        priceBs: 90,
+        wholesalePrice: 110,
+        sellingPrice: 300,
+        hasDecants: true,
+        decants5ml: 4,
+        decant5mlPrice: 40,
+      });
+      // Perfume legado con units=2 y decants5ml=4 -> SÍ se publica, pero sin campos de decants ni costos
+      await setDoc(doc(seedDb, 'inventory', 'legacy-perf-2'), {
+        id: 'legacy-perf-2',
+        productId: 'prod-legacy-2',
+        storeId: 'bodega',
+        units: 2,
+        name: 'Perfume Sellado Con Decants',
+        brand: 'Lattafa',
+        categoryType: 'Perfumes',
+        image: 'https://example.com/p2.webp',
+        priceBs: 90,
+        wholesalePrice: 110,
+        sellingPrice: 300,
+        hasDecants: true,
+        decants5ml: 4,
+        decant5mlPrice: 40,
+      });
+    });
+
+    activeDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+    const { migrateAllPerfumesDecants } = await import('../services/db');
+    await migrateAllPerfumesDecants();
+
+    // El de units=0 permanece oculto en catálogo público pero migrado internamente en inventory
+    expect((await getDoc(doc(activeDb, 'public_catalog', 'legacy-perf-0'))).exists()).toBe(false);
+    expect((await getDoc(doc(activeDb, 'inventory', 'legacy-perf-0'))).data()?.decant5mlEnabled).toBe(true);
+
+    // El de units=2 está publicado como sellado sin exponer decants ni costos
+    const pubSnap = await getDoc(doc(activeDb, 'public_catalog', 'legacy-perf-2'));
+    expect(pubSnap.exists()).toBe(true);
+    expect(pubSnap.data()?.units).toBe(2);
+    expect(pubSnap.data()?.hasDecants).toBeUndefined();
+    expect(pubSnap.data()?.decants5ml).toBeUndefined();
+    expect(pubSnap.data()?.priceBs).toBeUndefined();
+    expect(pubSnap.data()?.wholesalePrice).toBeUndefined();
   });
 });

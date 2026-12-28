@@ -14,14 +14,15 @@ import {
   QueryDocumentSnapshot,
   DocumentData,
   orderBy,
-  runTransaction
+  runTransaction,
+  onSnapshot,
+  Unsubscribe
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { Product, Store, Transfer, Sale, SaleItem, InventoryItem, User, PublicCatalogItem, KardexLog } from '../types';
 import {
   DecantSize,
   getDecantConfig,
-  isDecantSizeEnabled,
   isVisibleInPublicCatalog,
   buildDecantSizeToggleUpdate,
   buildDecantMigrationPayload
@@ -273,8 +274,8 @@ export const migrateAllPerfumesDecants = async (): Promise<{
   const updatedItems: InventoryItem[] = [];
   let activeDecantsCount = 0;
 
-  // Keep batches well below Firestore's 500-op limit (up to 2 ops per item: inventory + products)
-  const chunkSize = 150;
+  // Keep batches well below Firestore's 500-op limit (up to 3 ops per item: inventory + products + public_catalog)
+  const chunkSize = 100;
   for (let i = 0; i < perfumes.length; i += chunkSize) {
     const chunk = perfumes.slice(i, i + chunkSize);
     const batch = writeBatch(db);
@@ -301,6 +302,13 @@ export const migrateAllPerfumesDecants = async (): Promise<{
         if (prodSnap.exists()) {
           batch.update(prodRef, sanitizedPatch);
         }
+      }
+
+      const publicRef = doc(db, 'public_catalog', item.id);
+      if (!isVisibleInPublicCatalog(sanitizedItem)) {
+        batch.delete(publicRef);
+      } else {
+        batch.set(publicRef, buildPublicCatalogItem(sanitizedItem));
       }
 
       updatedItems.push(sanitizedItem);
@@ -732,7 +740,7 @@ export interface PaginatedResult {
 }
 
 // Pure builder for public_catalog document, strictly omitting private cost prices
-// and any disabled decant sizes or legacy openedBottleMl
+// and all internal decant fields (decants are internal inventory/POS only)
 export const buildPublicCatalogItem = (item: InventoryItem): PublicCatalogItem => {
   const publicItem: PublicCatalogItem = {
     id: item.id,
@@ -749,31 +757,6 @@ export const buildPublicCatalogItem = (item: InventoryItem): PublicCatalogItem =
     sellingPrice: item.sellingPrice,
     originalPrice: item.originalPrice,
   };
-
-  if (item.categoryType === 'Perfumes' && item.hasDecants) {
-    const enabled5 = isDecantSizeEnabled(item, '5ml');
-    const enabled10 = isDecantSizeEnabled(item, '10ml');
-    const enabled30 = isDecantSizeEnabled(item, '30ml');
-
-    if (enabled5 || enabled10 || enabled30) {
-      publicItem.hasDecants = true;
-      if (enabled5) {
-        publicItem.decant5mlEnabled = true;
-        publicItem.decants5ml = item.decants5ml || 0;
-        publicItem.decant5mlPrice = item.decant5mlPrice;
-      }
-      if (enabled10) {
-        publicItem.decant10mlEnabled = true;
-        publicItem.decants10ml = item.decants10ml || 0;
-        publicItem.decant10mlPrice = item.decant10mlPrice;
-      }
-      if (enabled30) {
-        publicItem.decant30mlEnabled = true;
-        publicItem.decants30ml = item.decants30ml || 0;
-        publicItem.decant30mlPrice = item.decant30mlPrice;
-      }
-    }
-  }
 
   // Safely strip any undefined properties to prevent Firebase "invalid-argument" crashes on older records
   return JSON.parse(JSON.stringify(publicItem));
@@ -997,13 +980,10 @@ export const processBulkTransfer = async (
     };
     batch.set(doc(db, 'inventory', selectedProduct.id), originUpdated);
 
-    if (originUpdated.units <= 0) {
+    if (!isVisibleInPublicCatalog(originUpdated)) {
       batch.delete(doc(db, 'public_catalog', selectedProduct.id));
     } else {
-      const publicOrigin: PublicCatalogItem = { ...originUpdated };
-      delete (publicOrigin as any).priceBs;
-      delete (publicOrigin as any).wholesalePrice;
-      batch.set(doc(db, 'public_catalog', selectedProduct.id), publicOrigin);
+      batch.set(doc(db, 'public_catalog', selectedProduct.id), buildPublicCatalogItem(originUpdated));
     }
 
     inMemoryInventory[selectedProduct.id] = originUpdated;
@@ -1023,10 +1003,11 @@ export const processBulkTransfer = async (
       };
       batch.set(doc(db, 'inventory', existingInTarget.id), targetUpdated);
 
-      const publicTarget: PublicCatalogItem = { ...targetUpdated };
-      delete (publicTarget as any).priceBs;
-      delete (publicTarget as any).wholesalePrice;
-      batch.set(doc(db, 'public_catalog', existingInTarget.id), publicTarget);
+      if (!isVisibleInPublicCatalog(targetUpdated)) {
+        batch.delete(doc(db, 'public_catalog', existingInTarget.id));
+      } else {
+        batch.set(doc(db, 'public_catalog', existingInTarget.id), buildPublicCatalogItem(targetUpdated));
+      }
 
       inMemoryInventory[existingInTarget.id] = targetUpdated;
     } else {
@@ -1039,10 +1020,11 @@ export const processBulkTransfer = async (
       };
       batch.set(doc(db, 'inventory', newInventoryId), newInventoryForStore);
 
-      const publicNew: PublicCatalogItem = { ...newInventoryForStore };
-      delete (publicNew as any).priceBs;
-      delete (publicNew as any).wholesalePrice;
-      batch.set(doc(db, 'public_catalog', newInventoryId), publicNew);
+      if (!isVisibleInPublicCatalog(newInventoryForStore)) {
+        batch.delete(doc(db, 'public_catalog', newInventoryId));
+      } else {
+        batch.set(doc(db, 'public_catalog', newInventoryId), buildPublicCatalogItem(newInventoryForStore));
+      }
 
       inMemoryInventory[newInventoryId] = newInventoryForStore;
     }
@@ -1320,15 +1302,64 @@ export const updateCatalogConfig = async (featuredBrands: string[]): Promise<voi
   await setDoc(docRef, { featuredBrands }, { merge: true });
 };
 
+export interface PublicCatalogSnapshotMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+}
+
+export const subscribePublicCatalogItems = (
+  onData: (items: PublicCatalogItem[], meta: PublicCatalogSnapshotMeta) => void,
+  onError?: (error: Error) => void
+): Unsubscribe => {
+  const publicCatalogRef = collection(db, 'public_catalog');
+  const q = query(publicCatalogRef);
+
+  return onSnapshot(
+    q,
+    (querySnapshot) => {
+      const items = querySnapshot.docs.map((docSnap) => ({
+        ...(docSnap.data() as PublicCatalogItem),
+        id: docSnap.id,
+      }));
+      onData(items, {
+        fromCache: querySnapshot.metadata.fromCache,
+        hasPendingWrites: querySnapshot.metadata.hasPendingWrites,
+      });
+    },
+    (error) => {
+      console.error('Error subscribing to public_catalog:', error);
+      if (onError) {
+        onError(error);
+      }
+    }
+  );
+};
+
+export const getPublicCatalogItemsByIds = async (
+  ids: string[]
+): Promise<Map<string, PublicCatalogItem | null>> => {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  const entries = await Promise.all(
+    uniqueIds.map(async (id) => {
+      const snap = await getDoc(doc(db, 'public_catalog', id));
+      if (!snap.exists()) {
+        return [id, null] as const;
+      }
+      return [id, { ...(snap.data() as PublicCatalogItem), id: snap.id }] as const;
+    })
+  );
+  return new Map(entries);
+};
+
 export const getAllPublicInventoryItems = async () => {
   try {
     const publicCatalogRef = collection(db, 'public_catalog');
     const q = query(publicCatalogRef);
     const querySnapshot = await getDocs(q);
 
-    return querySnapshot.docs.map(doc => ({
-      id: doc.id,
-      ...doc.data()
+    return querySnapshot.docs.map(docSnap => ({
+      ...(docSnap.data() as PublicCatalogItem),
+      id: docSnap.id
     }));
   } catch (error) {
     console.error("Error fetching all public items:", error);
@@ -1454,12 +1485,14 @@ export const createDelivery = async (
       for (const [prodId, { fields }] of pendingUpdates.entries()) {
         const invEntry = invMap.get(prodId)!;
         const updatedInv: InventoryItem = { ...invEntry.data, id: prodId, ...fields };
+        const publicRef = doc(db, 'public_catalog', prodId);
         if (isVisibleInPublicCatalog(updatedInv)) {
-          const publicRef = doc(db, 'public_catalog', prodId);
           transaction.set(
             publicRef,
             buildPublicCatalogItem(updatedInv)
           );
+        } else {
+          transaction.delete(publicRef);
         }
       }
     }
