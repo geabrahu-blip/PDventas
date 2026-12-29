@@ -1,0 +1,32 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdmin() {
+      return request.auth != null &&
+        firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Imágenes importadas desde ZIP de Kaoru Parfums (solo admin escribe/elimina; lectura pública para catálogo)
+    match /products/imports/{importBatchId}/{fileName} {
+      allow read: if true;
+      allow write: if isAdmin() &&
+        (request.resource == null ||
+          (request.resource.size <= 5 * 1024 * 1024 &&
+            request.resource.contentType.matches('image/.*')));
+    }
+
+    // Imágenes de productos existentes (lectura pública conservada; escritura exclusiva de admin)
+    match /products/{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Resto de rutas: conserva lectura pública existente y restringe escritura a admin
+    match /{allPaths=**} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}

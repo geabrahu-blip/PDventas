@@ -39,7 +39,9 @@ export default function Alerts() {
       const response = await getPaginatedInventoryItems(currentLastDoc, 20);
       const products = response?.items || [];
 
-      const newOutOfStock = products.filter((item) => item.units === 0);
+      const newOutOfStock = products.filter(
+        (item) => item.units === 0 && item.inventoryStatus !== 'pending_count'
+      );
 
       setOutOfStock(prev => reset ? newOutOfStock : [...(prev || []), ...newOutOfStock]);
 

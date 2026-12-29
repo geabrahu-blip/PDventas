@@ -9,6 +9,8 @@ export interface User {
   storeId?: string; // assigned store for standard user
 }
 
+export type InventoryCountStatus = 'pending_count' | 'counted';
+
 export interface Product {
   id: string;
   image: string; // base64 or URL
@@ -25,9 +27,17 @@ export interface Product {
   category?: string;
   gender?: string; // e.g. 'Mujer' | 'Varón' | 'Unisex'
   capacity?: string; // e.g., '100 ml', '50 g'
-  categoryType?: string; // e.g., 'Skincare', 'Makeup'
+  categoryType?: string; // e.g., 'Skincare', 'Makeup', 'Perfumes'
   expirationDate?: string;
   barcode?: string;
+
+  // Optional perfume metadata & ZIP import traceability
+  perfumeType?: string; // e.g., 'EDP', 'EDT', 'Extrait' (distinct from commercial category)
+  duration?: string; // e.g., '8-10 horas'
+  inventoryStatus?: InventoryCountStatus;
+  sourceSystem?: string; // e.g., 'kaoru-parfums'
+  sourceProductId?: string;
+  importBatchId?: string;
 
   // Decants
   hasDecants?: boolean;
@@ -64,6 +74,14 @@ export interface InventoryItem {
   wholesalePrice: number;
   sellingPrice: number;
   originalPrice?: number;
+
+  // Optional perfume metadata & ZIP import traceability
+  perfumeType?: string;
+  duration?: string;
+  inventoryStatus?: InventoryCountStatus;
+  sourceSystem?: string;
+  sourceProductId?: string;
+  importBatchId?: string;
 
   // Decants
   hasDecants?: boolean;

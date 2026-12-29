@@ -194,6 +194,7 @@ const POS = () => {
   };
 
   const hasAvailableStock = useCallback((p: InventoryItem) => {
+    if (p.inventoryStatus === 'pending_count') return false;
     if (p.units > 0) return true;
     if (p.categoryType === 'Perfumes') {
       return (
@@ -252,6 +253,10 @@ const POS = () => {
 
   // Cart operations
   const addToCart = useCallback((product: InventoryItem) => {
+    if (product.inventoryStatus === 'pending_count') {
+      showToast('Este producto está pendiente de conteo físico y aún no puede venderse', 'error');
+      return;
+    }
     if (product.categoryType === 'Perfumes' && hasAnyEnabledDecant(product)) {
       setSelectedVariationProduct(product);
       setVariationModalOpen(true);
@@ -280,6 +285,11 @@ const POS = () => {
   const handleVariationAddToCart = useCallback((product: InventoryItem, variationType: 'sealed' | '5ml' | '10ml' | '30ml', variationPrice: number) => {
     setVariationModalOpen(false);
     setSelectedVariationProduct(null);
+
+    if (product.inventoryStatus === 'pending_count') {
+      showToast('Este producto está pendiente de conteo físico y aún no puede venderse', 'error');
+      return;
+    }
 
     // Create a unique variant product so it doesn't mix with sealed units in the cart
     const variantId = `${product.id}_${variationType}`;

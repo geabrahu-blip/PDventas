@@ -1,5 +1,6 @@
 import ProductForm from "../components/ProductForm";
 import BulkDecantsModal from '../components/inventory/BulkDecantsModal';
+import { ZipImportModal } from '../components/inventory/ZipImportModal';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { TableVirtuoso, Virtuoso } from 'react-virtuoso';
 import { InventoryItem } from '../types';
@@ -33,6 +34,7 @@ import {
   Droplet,
   Barcode as BarcodeIcon,
   Settings,
+  FileArchive,
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
   SlidersHorizontal,
@@ -258,6 +260,7 @@ const Inventory = () => {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [editItem, setEditItem] = useState<InventoryItem | null>(null);
   const [isAddProductOpen, setIsAddProductOpen] = useState(false);
+  const [isZipImportOpen, setIsZipImportOpen] = useState(false);
 
   // Modal States
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
@@ -419,6 +422,9 @@ const Inventory = () => {
       );
 
       const updatedItem: InventoryItem = { ...selectedAdjustItem };
+      if (updatedItem.inventoryStatus === 'pending_count') {
+        updatedItem.inventoryStatus = 'counted';
+      }
       if (adjustVariationType === '5ml') {
         updatedItem.decants5ml = (selectedAdjustItem.decants5ml || 0) + delta;
       } else if (adjustVariationType === '10ml') {
@@ -557,6 +563,14 @@ const Inventory = () => {
           {isAdmin && (
             <>
               <button
+                onClick={() => setIsZipImportOpen(true)}
+                className="bg-sky-600 text-white px-4 py-2 rounded-md hover:bg-sky-700 flex items-center justify-center gap-2 w-full sm:w-auto transition-colors"
+                title="Importar catálogo de perfumes desde archivo ZIP (Kaoru Parfums)"
+              >
+                <FileArchive className="w-5 h-5" />
+                Importar ZIP
+              </button>
+              <button
                 onClick={() => setIsBulkDecantsOpen(true)}
                 className="bg-purple-600 text-white px-4 py-2 rounded-md hover:bg-purple-700 flex items-center justify-center gap-2 w-full sm:w-auto transition-colors relative"
                 title="Migración global y gestión masiva de decants (5ml, 10ml, 30ml)"
@@ -602,6 +616,17 @@ const Inventory = () => {
 
       {isCatalogSettingsOpen && (
         <CatalogSettingsModal onClose={() => setIsCatalogSettingsOpen(false)} />
+      )}
+
+      {isZipImportOpen && isAdmin && (
+        <ZipImportModal
+          existingInventory={products}
+          callerUid={user?.id}
+          onClose={() => setIsZipImportOpen(false)}
+          onImported={(createdItems) => {
+            updateMultipleLocalInventoryItems(createdItems);
+          }}
+        />
       )}
 
       {/* Añadir Producto Modal (Fullscreen on mobile, inline/modal on desktop depending on preference, here we make it modal-like for consistency) */}
@@ -796,7 +821,8 @@ const Inventory = () => {
                 const item = props.item; // virtuso passes item to TableRow if components.TableRow is used
                 let bgClass = "hover:bg-gray-50";
                 if (item) {
-                  if (item.units === 0) bgClass = "bg-red-50 hover:bg-red-100/50";
+                  if (item.inventoryStatus === 'pending_count') bgClass = "bg-amber-50/50 hover:bg-amber-50";
+                  else if (item.units === 0) bgClass = "bg-red-50 hover:bg-red-100/50";
                   else if (item.units > 0 && item.units <= 2) bgClass = "bg-orange-50/50 hover:bg-orange-50";
                 }
                 return <tr {...props} className={`${bgClass} border-b border-gray-100 last:border-0`} />;
@@ -842,9 +868,15 @@ const Inventory = () => {
                   </div>
                 </td>
                 <td className="px-6 py-4 text-center">
-                  <span className={`inline-flex items-center justify-center min-w-[3rem] px-2.5 py-1 rounded-full text-xs font-bold shadow-sm border ${product.units === 0 ? 'bg-red-100 text-red-700 border-red-200' : (product.units > 0 && product.units <= 2) ? 'bg-orange-100 text-orange-700 border-orange-200' : 'bg-white text-slate-700 border-slate-200'}`}>
-                    {product.units}
-                  </span>
+                  {product.inventoryStatus === 'pending_count' ? (
+                    <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-full text-[11px] font-bold shadow-sm border bg-amber-100 text-amber-800 border-amber-200 whitespace-nowrap">
+                      Pendiente conteo
+                    </span>
+                  ) : (
+                    <span className={`inline-flex items-center justify-center min-w-[3rem] px-2.5 py-1 rounded-full text-xs font-bold shadow-sm border ${product.units === 0 ? 'bg-red-100 text-red-700 border-red-200' : (product.units > 0 && product.units <= 2) ? 'bg-orange-100 text-orange-700 border-orange-200' : 'bg-white text-slate-700 border-slate-200'}`}>
+                      {product.units}
+                    </span>
+                  )}
                   {isAdmin && product.categoryType === 'Perfumes' && (
                     <div className="text-[11px] text-gray-500 mt-1 whitespace-nowrap">
                       Sellados: {sealedBottles(product)}
@@ -921,7 +953,8 @@ const Inventory = () => {
             computeItemKey={(index, product) => product.id}
             itemContent={(_, product) => {
               let bgClass = "bg-white";
-              if (product.units === 0) bgClass = "bg-red-50";
+              if (product.inventoryStatus === 'pending_count') bgClass = "bg-amber-50/60";
+              else if (product.units === 0) bgClass = "bg-red-50";
               else if (product.units > 0 && product.units <= 2) bgClass = "bg-orange-50/50";
 
               return (
@@ -938,9 +971,15 @@ const Inventory = () => {
                     <div className="flex justify-between items-start gap-2">
                       <h3 className="font-medium text-gray-900 text-sm leading-tight line-clamp-2">{product.name}</h3>
                       <div className="flex flex-col items-end shrink-0">
-                        <span className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-semibold ${product.units === 0 ? 'bg-red-100 text-red-700 border-red-200' : (product.units > 0 && product.units <= 2) ? 'bg-orange-100 text-orange-700 border-orange-200' : 'bg-slate-50 text-slate-600 border border-slate-200'}`}>
-                          {product.units} ud.
-                        </span>
+                        {product.inventoryStatus === 'pending_count' ? (
+                          <span className="shrink-0 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 border border-amber-200">
+                            Pendiente conteo
+                          </span>
+                        ) : (
+                          <span className={`shrink-0 px-2 py-0.5 rounded-full text-xs font-semibold ${product.units === 0 ? 'bg-red-100 text-red-700 border-red-200' : (product.units > 0 && product.units <= 2) ? 'bg-orange-100 text-orange-700 border-orange-200' : 'bg-slate-50 text-slate-600 border border-slate-200'}`}>
+                            {product.units} ud.
+                          </span>
+                        )}
                         {isAdmin && product.categoryType === 'Perfumes' && (
                           <span className="text-[11px] text-gray-500 mt-0.5 whitespace-nowrap">
                             Sellados: {sealedBottles(product)}

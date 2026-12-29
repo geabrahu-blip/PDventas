@@ -21,6 +21,7 @@
     "clsx": "^2.1.1",
     "firebase": "^10.14.1",
     "globals": "^17.5.0",
+    "jszip": "^3.10.2",
     "localforage": "^1.10.0",
     "lucide-react": "^0.446.0",
     "react": "^18.3.1",
@@ -29,7 +30,8 @@
     "react-router-dom": "^6.26.2",
     "react-virtuoso": "^4.18.7",
     "tailwind-merge": "^2.5.2",
-    "typescript-eslint": "^8.58.2"
+    "typescript-eslint": "^8.58.2",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",

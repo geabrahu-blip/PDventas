@@ -118,6 +118,9 @@ export const processPOSSale = async (
       }
 
       const invData = inventoryDoc.data() as InventoryItem;
+      if (invData.inventoryStatus === 'pending_count') {
+        throw new Error(`El producto ${item.name} está pendiente de conteo físico y aún no puede venderse.`);
+      }
       let fieldToUpdate: 'units' | 'decants5ml' | 'decants10ml' | 'decants30ml' = 'units';
 
       if (item.variationType === '5ml') {
@@ -413,12 +416,21 @@ export const adjustProductStock = async (
       throw new Error("El stock resultante no puede ser negativo.");
     }
 
-    // Update stock
-    transaction.update(inventoryRef, { [fieldToUpdate]: newValue });
+    // Update stock (and confirm pending_count once physical count is applied)
+    const invPatch: Record<string, unknown> = { [fieldToUpdate]: newValue };
+    if (invData.inventoryStatus === 'pending_count') {
+      invPatch.inventoryStatus = 'counted';
+    }
+    transaction.update(inventoryRef, invPatch);
 
     if (SYNC_PUBLIC_CATALOG_ON_SALE) {
       const publicRef = doc(db, 'public_catalog', productId);
-      const updatedInv: InventoryItem = { ...invData, id: productId, [fieldToUpdate]: newValue };
+      const updatedInv: InventoryItem = {
+        ...invData,
+        id: productId,
+        [fieldToUpdate]: newValue,
+        ...(invData.inventoryStatus === 'pending_count' ? { inventoryStatus: 'counted' as const } : {}),
+      };
       if (!isVisibleInPublicCatalog(updatedInv)) {
         transaction.delete(publicRef);
       } else {
