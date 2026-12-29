@@ -30,8 +30,81 @@ interface ZipImportModalProps {
   onImported: (createdItems: InventoryItem[]) => void;
 }
 
+interface ZipImportErrorBoundaryProps {
+  onClose: () => void;
+  children: React.ReactNode;
+}
+
+interface ZipImportErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+export class ZipImportErrorBoundary extends React.Component<
+  ZipImportErrorBoundaryProps,
+  ZipImportErrorBoundaryState
+> {
+  constructor(props: ZipImportErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown): ZipImportErrorBoundaryState {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Error inesperado al inicializar el importador ZIP.';
+    return { hasError: true, errorMessage: message };
+  }
+
+  componentDidCatch(error: unknown, info: React.ErrorInfo): void {
+    console.error('[ZipImportModal] Error al renderizar el importador ZIP:', error, info);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[70] flex items-center justify-center p-4">
+          <div
+            role="alert"
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-4 border border-red-200"
+          >
+            <div className="flex items-start gap-3">
+              <XCircle className="w-6 h-6 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <h2 className="text-base font-bold text-gray-900">
+                  No se pudo abrir el importador ZIP
+                </h2>
+                <p className="text-sm text-gray-600 mt-1">
+                  Ocurrió un error al inicializar la herramienta de importación. El resto del inventario sigue funcionando con normalidad.
+                </p>
+                {this.state.errorMessage && (
+                  <p className="text-xs font-mono text-red-700 bg-red-50 border border-red-100 rounded-lg p-2 mt-2 break-words">
+                    {this.state.errorMessage}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={this.props.onClose}
+                className="px-4 py-2 text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 rounded-lg transition-colors"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
 export const ZipImportModal: React.FC<ZipImportModalProps> = ({
-  existingInventory,
+  existingInventory = [],
   callerUid,
   onClose,
   onImported,

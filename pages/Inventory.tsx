@@ -1,6 +1,6 @@
 import ProductForm from "../components/ProductForm";
 import BulkDecantsModal from '../components/inventory/BulkDecantsModal';
-import { ZipImportModal } from '../components/inventory/ZipImportModal';
+import { ZipImportModal, ZipImportErrorBoundary } from '../components/inventory/ZipImportModal';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { TableVirtuoso, Virtuoso } from 'react-virtuoso';
 import { InventoryItem } from '../types';
@@ -619,14 +619,16 @@ const Inventory = () => {
       )}
 
       {isZipImportOpen && isAdmin && (
-        <ZipImportModal
-          existingInventory={products}
-          callerUid={user?.id}
-          onClose={() => setIsZipImportOpen(false)}
-          onImported={(createdItems) => {
-            updateMultipleLocalInventoryItems(createdItems);
-          }}
-        />
+        <ZipImportErrorBoundary onClose={() => setIsZipImportOpen(false)}>
+          <ZipImportModal
+            existingInventory={allProducts || []}
+            callerUid={user?.id}
+            onClose={() => setIsZipImportOpen(false)}
+            onImported={(createdItems) => {
+              updateMultipleLocalInventoryItems(createdItems);
+            }}
+          />
+        </ZipImportErrorBoundary>
       )}
 
       {/* Añadir Producto Modal (Fullscreen on mobile, inline/modal on desktop depending on preference, here we make it modal-like for consistency) */}
