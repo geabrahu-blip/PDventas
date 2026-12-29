@@ -1,11 +1,26 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import SalesReport from './SalesReport';
+import Layout from '../components/Layout';
 import { ToastProvider } from '../context/ToastContext';
-import type { InventoryItem, Sale } from '../types';
+import type { InventoryItem, Sale, User } from '../types';
 
 const mockGetSales = vi.fn();
 const mockCancelSale = vi.fn();
+const mockLogout = vi.fn();
+
+let mockAuthState: {
+  user: User | null;
+  isAdmin: boolean;
+  loading: boolean;
+  logout: () => void;
+} = {
+  user: { id: 'admin-1', name: 'Admin', role: 'admin', email: 'admin@pieldivina.com' },
+  isAdmin: true,
+  loading: false,
+  logout: mockLogout,
+};
 
 vi.mock('../services/db', () => ({
   getSales: (...args: unknown[]) => mockGetSales(...args),
@@ -13,11 +28,8 @@ vi.mock('../services/db', () => ({
 }));
 
 vi.mock('../context/AuthContext', () => ({
-  useAuth: () => ({
-    user: { id: 'admin-1', name: 'Admin', role: 'admin', email: 'admin@pieldivina.com' },
-    isAdmin: true,
-    loading: false,
-  }),
+  AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  useAuth: () => mockAuthState,
 }));
 
 const mockInventory: InventoryItem[] = [
@@ -51,13 +63,14 @@ const mockInventory: InventoryItem[] = [
 ];
 
 vi.mock('../context/InventoryContext', () => ({
+  InventoryProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useInventory: () => ({
     inventory: mockInventory,
     refreshInventory: vi.fn(),
   }),
 }));
 
-const todaySales: Sale[] = [
+const adminSalesToday: Sale[] = [
   {
     id: 'sale-today-1',
     storeId: 'bodega',
@@ -100,6 +113,32 @@ const todaySales: Sale[] = [
   },
 ];
 
+const sellerSalesToday: Sale[] = [
+  {
+    id: 'sale-seller-1',
+    storeId: 'bodega',
+    userId: 'seller-1',
+    userName: 'Vendedor',
+    clientName: 'Cliente Vendedor',
+    date: '2026-12-28T15:00:00.000Z',
+    status: 'PAID',
+    paymentMethod: 'Cash',
+    subtotal: 320,
+    total: 320,
+    items: [
+      {
+        productId: 'perf-1',
+        name: 'Khamrah',
+        quantity: 1,
+        price: 320,
+        subtotal: 320,
+        variationType: 'sealed',
+        categoryType: 'Perfumes',
+      },
+    ],
+  },
+];
+
 const yesterdaySales: Sale[] = [
   {
     id: 'sale-ayer-1',
@@ -125,43 +164,141 @@ const yesterdaySales: Sale[] = [
   },
 ];
 
-describe('SalesReport UI — rankings, pestañas Perfumes/Skincare y filtros de fecha', () => {
+describe('SalesReport — Reportes generales y estadísticas nuevas exclusivas de admin', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockGetSales.mockResolvedValue(todaySales);
+    mockAuthState = {
+      user: { id: 'admin-1', name: 'Admin', role: 'admin', email: 'admin@pieldivina.com' },
+      isAdmin: true,
+      loading: false,
+      logout: mockLogout,
+    };
+    mockGetSales.mockResolvedValue(adminSalesToday);
   });
 
-  it('renderiza Top 10, alterna Perfumes/Skincare, muestra "Sin categoría" y actualiza rankings al cambiar período', async () => {
+  it('1. Administrador: ve reportes antiguos y todas las estadísticas nuevas (Top 10, Perfumes/Decants y Skincare)', async () => {
     render(
       <ToastProvider>
         <SalesReport />
       </ToastProvider>
     );
 
-    // 1. Secciones visibles: Top 10 y Análisis Detallado por Categoría (Perfumes activo por defecto)
     await waitFor(() => {
+      // Reportes anteriores
+      expect(screen.getByText('Filtrar Ventas por Período')).toBeInTheDocument();
+      expect(screen.getByText('Total Ventas Efectivo')).toBeInTheDocument();
+      expect(screen.getByText('Por categoría')).toBeInTheDocument();
+      expect(screen.getByText('Cliente Hoy')).toBeInTheDocument();
+      // Estadísticas nuevas (solo admin)
       expect(screen.getByText('Top 10 Productos Más Vendidos')).toBeInTheDocument();
       expect(screen.getByText('Análisis Detallado por Categoría')).toBeInTheDocument();
       expect(screen.getByText('Frascos sellados')).toBeInTheDocument();
       expect(screen.getByText('Decants por tamaño')).toBeInTheDocument();
-      expect(screen.getByText('Decants más vendidos por perfume')).toBeInTheDocument();
       expect(screen.getByText(/Líder en decants: Khamrah \(4 u · 20 ml\)/i)).toBeInTheDocument();
     });
 
-    // 2. Alternar a pestaña Skincare y verificar "Sin categoría" y ausencia de decants
     fireEvent.click(screen.getByRole('button', { name: 'Skincare' }));
     await waitFor(() => {
       expect(screen.getByText('Top 10 Productos de Skincare Más Vendidos')).toBeInTheDocument();
       expect(screen.getByText('Marcas de Skincare Más Vendidas')).toBeInTheDocument();
       expect(screen.getByText('Sin categoría')).toBeInTheDocument();
-      expect(screen.queryByText('Decants por tamaño')).not.toBeInTheDocument();
     });
 
-    // 3. Cambiar período a "Ayer": el ranking debe actualizarse con las ventas de ayer
     mockGetSales.mockResolvedValueOnce(yesterdaySales);
     fireEvent.click(screen.getByRole('button', { name: /Ayer/i }));
     await waitFor(() => {
       expect(screen.getByText('Serum Sin Cat (3 u)')).toBeInTheDocument();
     });
+  });
+
+  it('2. Usuario normal: ve Reportes anteriores y NO ve ninguna estadística nueva', async () => {
+    mockAuthState = {
+      user: { id: 'seller-1', name: 'Vendedor', role: 'user', email: 'vendedor@pieldivina.com' },
+      isAdmin: false,
+      loading: false,
+      logout: mockLogout,
+    };
+    mockGetSales.mockResolvedValue(sellerSalesToday);
+
+    render(
+      <ToastProvider>
+        <SalesReport />
+      </ToastProvider>
+    );
+
+    await waitFor(() => {
+      // Conserva reportes anteriores del vendedor
+      expect(screen.getByText('Ventas de Hoy')).toBeInTheDocument();
+      expect(screen.getByText('Estás visualizando tus ventas de hoy.')).toBeInTheDocument();
+      expect(screen.getByText('Total Ventas Efectivo')).toBeInTheDocument();
+      expect(screen.getByText('Por categoría')).toBeInTheDocument();
+      expect(screen.getByText('Cliente Vendedor')).toBeInTheDocument();
+      expect(mockGetSales).toHaveBeenCalledWith(expect.any(String), expect.any(String), 'seller-1');
+    });
+
+    // Ninguna sección nueva de estadísticas debe mostrarse
+    expect(screen.queryByText('Top 10 Productos Más Vendidos')).not.toBeInTheDocument();
+    expect(screen.queryByText('Análisis Detallado por Categoría')).not.toBeInTheDocument();
+    expect(screen.queryByText('Frascos sellados')).not.toBeInTheDocument();
+    expect(screen.queryByText('Decants por tamaño')).not.toBeInTheDocument();
+    expect(screen.queryByText('Top 10 Productos de Skincare Más Vendidos')).not.toBeInTheDocument();
+    expect(screen.queryByText('Marcas de Skincare Más Vendidas')).not.toBeInTheDocument();
+    expect(screen.queryByText('Detalle activo')).not.toBeInTheDocument();
+  });
+
+  it('3 y 4. Usuario normal accede directamente a /reports y conserva el enlace Reportes en el menú de Layout', async () => {
+    mockAuthState = {
+      user: { id: 'seller-1', name: 'Vendedor', role: 'user', email: 'vendedor@pieldivina.com' },
+      isAdmin: false,
+      loading: false,
+      logout: mockLogout,
+    };
+    mockGetSales.mockResolvedValue(sellerSalesToday);
+
+    render(
+      <ToastProvider>
+        <MemoryRouter initialEntries={['/reports']}>
+          <Routes>
+            <Route path="/login" element={<div>Pantalla Login</div>} />
+            <Route element={<Layout />}>
+              <Route path="/reports" element={<SalesReport />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </ToastProvider>
+    );
+
+    // Enlace Reportes presente en escritorio y móvil
+    expect(screen.getAllByText('Reportes').length).toBeGreaterThan(0);
+    await waitFor(() => {
+      expect(screen.getByText('Ventas de Hoy')).toBeInTheDocument();
+      expect(screen.getByText('Cliente Vendedor')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Top 10 Productos Más Vendidos')).not.toBeInTheDocument();
+  });
+
+  it('5. Usuario sin sesión es redirigido a /login al intentar entrar a /reports', () => {
+    mockAuthState = {
+      user: null,
+      isAdmin: false,
+      loading: false,
+      logout: mockLogout,
+    };
+
+    render(
+      <ToastProvider>
+        <MemoryRouter initialEntries={['/reports']}>
+          <Routes>
+            <Route path="/login" element={<div>Pantalla Login</div>} />
+            <Route element={<Layout />}>
+              <Route path="/reports" element={<SalesReport />} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </ToastProvider>
+    );
+
+    expect(screen.getByText('Pantalla Login')).toBeInTheDocument();
+    expect(mockGetSales).not.toHaveBeenCalled();
   });
 });

@@ -15,6 +15,7 @@ import { resolveSaleDiscountInfo } from '../utils/discounts';
 const SalesReport = () => {
   const { showToast } = useToast();
   const { user, isAdmin } = useAuth();
+  const hasAdminAccess = Boolean(isAdmin && user?.role === 'admin');
   const { inventory, refreshInventory } = useInventory();
   const [sales, setSales] = useState<Sale[]>([]);
 
@@ -161,9 +162,10 @@ const SalesReport = () => {
     [sales, inventory, isAdmin, user?.id]
   );
 
+  // New commercial analytics are strictly admin-only
   const salesAnalytics = useMemo(
-    () => calculateSalesAnalytics(sales, inventory, !isAdmin ? user?.id : undefined),
-    [sales, inventory, isAdmin, user?.id]
+    () => (hasAdminAccess ? calculateSalesAnalytics(sales, inventory) : null),
+    [hasAdminAccess, sales, inventory]
   );
 
   // Used to display the header dynamically
@@ -362,7 +364,8 @@ const SalesReport = () => {
             </thead>
             <tbody className="divide-y divide-gray-200">
               {categoryReport.rows.map((row) => {
-                const isSelectable = row.category === 'Perfumes' || row.category === 'Skincare';
+                const isSelectable =
+                  hasAdminAccess && (row.category === 'Perfumes' || row.category === 'Skincare');
                 const isSelected = isSelectable && selectedAnalyticsCategory === row.category;
                 return (
                   <tr
@@ -398,6 +401,9 @@ const SalesReport = () => {
         </div>
       </div>
 
+      {/* New Commercial Analytics Sections (Admin Only) */}
+      {hasAdminAccess && salesAnalytics && (
+        <>
       {/* Top 10 Best-Selling Products (General) */}
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
         <div className="bg-slate-50 px-6 py-3 border-b border-gray-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
@@ -893,6 +899,8 @@ const SalesReport = () => {
           </div>
         )}
       </div>
+        </>
+      )}
 
       <ConfirmModal
         isOpen={isDeleteModalOpen}
