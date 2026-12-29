@@ -340,4 +340,150 @@ describe('zipImport — lectura ZIP/Excel, validación de rutas y detección de 
     expect(parsed.rows[0].warnings.some((w) => /insegura/i.test(w))).toBe(true);
     expect(parsed.summary.imagesMissingOrInvalid).toBe(1);
   });
+
+  it('lee el formato JSON actual de Kaoru (products.json + manifest.json + images/), conserva categoría y tipo separados, y soporta productos con y sin foto', async () => {
+    const fakeWebp = new Uint8Array([82, 73, 70, 70, 5, 6, 7, 8]);
+    const manifest = {
+      format: 'kaoru-vorazlive-selective',
+      formatVersion: '1.0',
+      exportedAt: '2026-12-29T14:09:03.938Z',
+      sourceSystem: 'kaoru',
+      sourceProject: 'inventario-perfumes',
+      productCount: 2,
+      imageCount: 1,
+      productIds: ['BX2gPjJ35vysfHXwNwPp', 'NOIMG12345'],
+    };
+    const products = [
+      {
+        sourceSystem: 'kaoru',
+        sourceProductId: 'BX2gPjJ35vysfHXwNwPp',
+        name: 'club de nuit intense man',
+        brand: 'ARMAF',
+        category: 'Árabe',
+        perfumeType: 'Eau De Parfum',
+        capacity: '200ml',
+        gender: 'Varón',
+        duration: '9-11 horas',
+        barcode: '6294015131024',
+        sellingPrice: 699,
+        precioAnterior: 789.87,
+        image: 'images/BX2gPjJ35vysfHXwNwPp.webp',
+        stock: 0,
+      },
+      {
+        sourceSystem: 'kaoru',
+        sourceProductId: 'NOIMG12345',
+        name: 'BORN IN ROMA INTENSE',
+        brand: 'VALENTINO UOMO',
+        category: 'Diseñador',
+        perfumeType: 'Eau De Parfum',
+        capacity: '100ml',
+        gender: 'Varón',
+        sellingPrice: 1689,
+        stock: 3, // debe forzarse a 0 con advertencia
+      },
+    ];
+
+    const zip = new JSZip();
+    zip.file('manifest.json', JSON.stringify(manifest));
+    zip.file('products.json', JSON.stringify(products));
+    zip.file('images/BX2gPjJ35vysfHXwNwPp.webp', fakeWebp);
+    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+
+    const parsed = await parseKaoruCatalogZip(zipBytes, []);
+    expect(parsed.fatalError).toBeUndefined();
+    expect(parsed.packageFormat).toBe('json');
+    expect(parsed.manifestInfo).toMatchObject({
+      format: 'kaoru-vorazlive-selective',
+      formatVersion: '1.0',
+      productCount: 2,
+      imageCount: 1,
+    });
+    expect(parsed.rows).toHaveLength(2);
+    expect(parsed.summary.validNew).toBe(2);
+    expect(parsed.summary.imagesFound).toBe(1);
+
+    expect(parsed.rows[0]).toMatchObject({
+      sourceProductId: 'BX2gPjJ35vysfHXwNwPp',
+      name: 'club de nuit intense man',
+      brand: 'ARMAF',
+      category: 'Árabe',
+      perfumeType: 'Eau De Parfum',
+      capacity: '200ml',
+      gender: 'Varón',
+      duration: '9-11 horas',
+      barcode: '6294015131024',
+      sellingPrice: 699,
+      originalPrice: 789.87,
+      units: 0,
+      duplicateStatus: 'new',
+    });
+    expect(parsed.rows[0].imageData?.mimeType).toBe('image/webp');
+    expect(parsed.rows[0].imageData?.fileName).toBe('BX2gPjJ35vysfHXwNwPp.webp');
+
+    expect(parsed.rows[1]).toMatchObject({
+      sourceProductId: 'NOIMG12345',
+      category: 'Diseñador',
+      perfumeType: 'Eau De Parfum',
+      units: 0,
+    });
+    expect(parsed.rows[1].imageData).toBeUndefined();
+    expect(parsed.rows[1].barcode).toBeUndefined();
+    expect(parsed.rows[1].duration).toBeUndefined();
+    expect(parsed.rows[1].warnings.some((w) => w.includes('se importará obligatoriamente en 0'))).toBe(true);
+  });
+
+  it('en formato JSON detecta duplicados en segunda importación y bloquea rutas inseguras o URLs externas', async () => {
+    const products = [
+      {
+        sourceProductId: 'BX2gPjJ35vysfHXwNwPp',
+        name: 'club de nuit intense man',
+        brand: 'ARMAF',
+        sellingPrice: 699,
+        image: 'images/BX2gPjJ35vysfHXwNwPp.webp',
+        stock: 0,
+      },
+      {
+        sourceProductId: 'UNSAFE-1',
+        name: 'Perfume URL externa',
+        brand: 'Test',
+        sellingPrice: 300,
+        image: 'https://storage.googleapis.com/kaoru/foto.webp',
+        stock: 0,
+      },
+      {
+        sourceProductId: 'UNSAFE-2',
+        name: 'Perfume Zip Slip',
+        brand: 'Test',
+        sellingPrice: 300,
+        image: 'images/../../etc/passwd.png',
+        stock: 0,
+      },
+    ];
+
+    const zip = new JSZip();
+    zip.file('products.json', JSON.stringify(products));
+    zip.file('images/BX2gPjJ35vysfHXwNwPp.webp', new Uint8Array([1, 2, 3, 4]));
+    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+
+    const existingInventory = [
+      {
+        id: 'inv-already-imported',
+        name: 'club de nuit intense man',
+        brand: 'ARMAF',
+        sourceSystem: KAORU_SOURCE_SYSTEM,
+        sourceProductId: 'BX2gPjJ35vysfHXwNwPp',
+      },
+    ];
+
+    const parsed = await parseKaoruCatalogZip(zipBytes, existingInventory);
+    expect(parsed.fatalError).toBeUndefined();
+    expect(parsed.rows[0].duplicateStatus).toBe('duplicate_origin');
+    expect(parsed.rows[1].imageData).toBeUndefined();
+    expect(parsed.rows[1].warnings.some((w) => /no permitida/i.test(w))).toBe(true);
+    expect(parsed.rows[2].imageData).toBeUndefined();
+    expect(parsed.rows[2].warnings.some((w) => /insegura/i.test(w))).toBe(true);
+    expect(parsed.summary.duplicateOrigin).toBe(1);
+    expect(parsed.summary.imagesMissingOrInvalid).toBe(2);
+  });
 });

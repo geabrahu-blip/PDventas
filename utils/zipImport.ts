@@ -5,6 +5,8 @@ import { normalizeText } from './textUtils';
 
 export const KAORU_SOURCE_SYSTEM = 'kaoru-parfums' as const;
 export const KAORU_EXCEL_FILENAME = 'catalogo.xlsx';
+export const KAORU_JSON_FILENAME = 'products.json';
+export const KAORU_MANIFEST_FILENAME = 'manifest.json';
 export const KAORU_SHEET_NAME = 'Catalogo_Perfumes';
 export const MAX_IMPORT_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
@@ -72,6 +74,16 @@ export interface ParsedKaoruRow {
   matchedInventoryName?: string;
 }
 
+export interface KaoruManifestInfo {
+  format?: string;
+  formatVersion?: string;
+  exportedAt?: string;
+  sourceSystem?: string;
+  sourceProject?: string;
+  productCount?: number;
+  imageCount?: number;
+}
+
 export interface ZipImportDiagnostics {
   reason: string;
   expectedFileName: string;
@@ -85,7 +97,10 @@ export interface ParsedKaoruZipResult {
   rows: ParsedKaoruRow[];
   missingColumns: string[];
   fatalError?: string;
+  packageFormat?: 'json' | 'excel';
   detectedExcelPath?: string;
+  detectedSourcePath?: string;
+  manifestInfo?: KaoruManifestInfo;
   diagnostics?: ZipImportDiagnostics;
   summary: {
     totalRows: number;
@@ -146,7 +161,8 @@ export function normalizeCapacity(raw?: string): string | undefined {
 }
 
 export function validateZipImagePath(
-  rawPath?: string
+  rawPath?: string,
+  allowedRootDirs: readonly string[] = ['imagenes', 'images']
 ):
   | { status: 'none' }
   | { status: 'valid'; normalizedPath: string; fileName: string; mimeType: string }
@@ -154,8 +170,11 @@ export function validateZipImagePath(
   const trimmed = asTrimmedString(rawPath);
   if (!trimmed) return { status: 'none' };
 
-  if (trimmed.includes('\0')) {
-    return { status: 'invalid', reason: 'Ruta de imagen inválida (caracter nulo).' };
+  if (trimmed.includes('\0') || /^https?:\/\//i.test(trimmed)) {
+    return {
+      status: 'invalid',
+      reason: `Ruta de imagen no permitida (debe ser ruta relativa en el ZIP): "${trimmed}".`,
+    };
   }
 
   const normalized = trimmed.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -168,14 +187,15 @@ export function validateZipImagePath(
   if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
     return {
       status: 'invalid',
-      reason: `Ruta insegura fuera de imagenes/: "${trimmed}".`,
+      reason: `Ruta insegura fuera de imagenes/ o images/: "${trimmed}".`,
     };
   }
 
-  if (segments[0].toLowerCase() !== 'imagenes' || segments.length < 2) {
+  const allowedLower = allowedRootDirs.map((d) => d.toLowerCase());
+  if (!allowedLower.includes(segments[0].toLowerCase()) || segments.length < 2) {
     return {
       status: 'invalid',
-      reason: `La imagen debe estar dentro de la carpeta imagenes/: "${trimmed}".`,
+      reason: `La imagen debe estar dentro de la carpeta imagenes/ o images/: "${trimmed}".`,
     };
   }
 
@@ -443,19 +463,316 @@ export async function parseKaoruCatalogZip(
 
   const filesFound = allEntries.map((e) => e.path);
   const safeEntries = allEntries.filter((e) => isSafeZipEntryPath(e.path));
-  const xlsxEntries = safeEntries.filter((e) => e.lowerPath.endsWith('.xlsx'));
-  const xlsxFilesDetected = xlsxEntries.map((e) => e.path);
 
-  if (xlsxEntries.length === 0) {
-    const reason =
-      'No se encontró ningún archivo .xlsx dentro del ZIP (ni en la raíz ni en subcarpetas).';
+  // Case-insensitive lookup map for safe files inside the ZIP
+  const zipFileByLowerPath = new Map<string, JSZip.JSZipObject>();
+  for (const entry of safeEntries) {
+    zipFileByLowerPath.set(entry.lowerPath, entry.obj);
+  }
+
+  const buildImageResolver = (baseDir: string) => {
+    const topLevelFolders = new Set<string>();
+    for (const entry of safeEntries) {
+      const slashIdx = entry.path.indexOf('/');
+      if (slashIdx > 0) {
+        topLevelFolders.add(entry.path.slice(0, slashIdx + 1));
+      }
+    }
+    const singleContainerPrefix =
+      !baseDir && topLevelFolders.size === 1 ? Array.from(topLevelFolders)[0] : '';
+
+    return (normalizedImagePath: string): JSZip.JSZipObject | undefined => {
+      const lowerRel = normalizedImagePath.toLowerCase();
+      if (baseDir) {
+        const inBaseDir = zipFileByLowerPath.get(`${baseDir.toLowerCase()}${lowerRel}`);
+        if (inBaseDir) return inBaseDir;
+      }
+      const atRoot = zipFileByLowerPath.get(lowerRel);
+      if (atRoot) return atRoot;
+      if (singleContainerPrefix) {
+        const inContainer = zipFileByLowerPath.get(
+          `${singleContainerPrefix.toLowerCase()}${lowerRel}`
+        );
+        if (inContainer) return inContainer;
+      }
+      return undefined;
+    };
+  };
+
+  // -------------------------------------------------------------------------
+  // FORMAT 1: Kaoru JSON package (products.json + manifest.json + images/)
+  // -------------------------------------------------------------------------
+  const jsonEntries = safeEntries.filter((e) => {
+    const baseName = e.lowerPath.split('/').pop();
+    return baseName === KAORU_JSON_FILENAME;
+  });
+
+  if (jsonEntries.length > 1) {
+    const reason = `Se encontraron ${jsonEntries.length} archivos "${KAORU_JSON_FILENAME}" en el ZIP (${jsonEntries.map((e) => e.path).join(', ')}). No se puede elegir uno automáticamente.`;
     return {
       rows: [],
       missingColumns: [],
       fatalError: reason,
       diagnostics: {
         reason,
-        expectedFileName: KAORU_EXCEL_FILENAME,
+        expectedFileName: `${KAORU_JSON_FILENAME} o ${KAORU_EXCEL_FILENAME}`,
+        expectedSheetName: KAORU_SHEET_NAME,
+        filesFound,
+        xlsxFilesDetected: safeEntries
+          .filter((e) => e.lowerPath.endsWith('.xlsx'))
+          .map((e) => e.path),
+        sheetsByFile: {},
+      },
+      summary: emptySummary,
+    };
+  }
+
+  if (jsonEntries.length === 1) {
+    const jsonEntry = jsonEntries[0];
+    const jsonBaseDir = getParentDirPrefix(jsonEntry.path);
+    const resolveImageZipObject = buildImageResolver(jsonBaseDir);
+
+    // Optional sibling manifest.json
+    let manifestInfo: KaoruManifestInfo | undefined;
+    const manifestObj =
+      zipFileByLowerPath.get(`${jsonBaseDir.toLowerCase()}${KAORU_MANIFEST_FILENAME}`) ||
+      zipFileByLowerPath.get(KAORU_MANIFEST_FILENAME);
+    if (manifestObj) {
+      try {
+        const rawManifest = JSON.parse(await manifestObj.async('string'));
+        if (rawManifest && typeof rawManifest === 'object' && !Array.isArray(rawManifest)) {
+          manifestInfo = {
+            format: typeof rawManifest.format === 'string' ? rawManifest.format : undefined,
+            formatVersion:
+              typeof rawManifest.formatVersion === 'string'
+                ? rawManifest.formatVersion
+                : undefined,
+            exportedAt:
+              typeof rawManifest.exportedAt === 'string' ? rawManifest.exportedAt : undefined,
+            sourceSystem:
+              typeof rawManifest.sourceSystem === 'string' ? rawManifest.sourceSystem : undefined,
+            sourceProject:
+              typeof rawManifest.sourceProject === 'string'
+                ? rawManifest.sourceProject
+                : undefined,
+            productCount:
+              typeof rawManifest.productCount === 'number' ? rawManifest.productCount : undefined,
+            imageCount:
+              typeof rawManifest.imageCount === 'number' ? rawManifest.imageCount : undefined,
+          };
+        }
+      } catch {
+        const reason = `El archivo "${KAORU_MANIFEST_FILENAME}" dentro del ZIP no contiene un JSON válido.`;
+        return {
+          rows: [],
+          missingColumns: [],
+          fatalError: reason,
+          diagnostics: {
+            reason,
+            expectedFileName: KAORU_JSON_FILENAME,
+            expectedSheetName: KAORU_SHEET_NAME,
+            filesFound,
+            xlsxFilesDetected: [],
+            sheetsByFile: {},
+          },
+          summary: emptySummary,
+        };
+      }
+    }
+
+    let rawProducts: unknown;
+    try {
+      rawProducts = JSON.parse(await jsonEntry.obj.async('string'));
+    } catch {
+      const reason = `El archivo "${jsonEntry.path}" dentro del ZIP no contiene un JSON válido.`;
+      return {
+        rows: [],
+        missingColumns: [],
+        fatalError: reason,
+        diagnostics: {
+          reason,
+          expectedFileName: KAORU_JSON_FILENAME,
+          expectedSheetName: KAORU_SHEET_NAME,
+          filesFound,
+          xlsxFilesDetected: [],
+          sheetsByFile: {},
+        },
+        summary: emptySummary,
+      };
+    }
+
+    if (!Array.isArray(rawProducts)) {
+      const reason = `El archivo "${jsonEntry.path}" debe contener un arreglo de productos.`;
+      return {
+        rows: [],
+        missingColumns: [],
+        fatalError: reason,
+        diagnostics: {
+          reason,
+          expectedFileName: KAORU_JSON_FILENAME,
+          expectedSheetName: KAORU_SHEET_NAME,
+          filesFound,
+          xlsxFilesDetected: [],
+          sheetsByFile: {},
+        },
+        summary: emptySummary,
+      };
+    }
+
+    const parsedRows: ParsedKaoruRow[] = [];
+    let imagesFound = 0;
+    let imagesMissingOrInvalid = 0;
+
+    for (let i = 0; i < rawProducts.length; i++) {
+      const rec = (rawProducts[i] && typeof rawProducts[i] === 'object'
+        ? rawProducts[i]
+        : {}) as Record<string, unknown>;
+      const errors: string[] = [];
+      const warnings: string[] = [];
+
+      const sourceProductId = asTrimmedString(rec.sourceProductId ?? rec.id_origen);
+      const name = asTrimmedString(rec.name ?? rec.nombre);
+      const brand = asTrimmedString(rec.brand ?? rec.marca) || undefined;
+
+      const rawBarcode = rec.barcode ?? rec.codigo_barras;
+      const barcode =
+        typeof rawBarcode === 'number' && Number.isInteger(rawBarcode)
+          ? rawBarcode.toFixed(0)
+          : asTrimmedString(rawBarcode) || undefined;
+
+      const duration = asTrimmedString(rec.duration ?? rec.duracion) || undefined;
+      const capacity = normalizeCapacity(asTrimmedString(rec.capacity ?? rec.contenido_ml));
+      // Keep perfumeType and category strictly separate
+      const perfumeType = asTrimmedString(rec.perfumeType ?? rec.tipo_perfume) || undefined;
+      const category =
+        asTrimmedString(rec.catalogCategory ?? rec.category ?? rec.categoria) || undefined;
+
+      if (!sourceProductId) errors.push('Falta sourceProductId.');
+      if (!name) errors.push('Falta nombre.');
+
+      const sellingParsed = parseOptionalPositiveNumber(rec.sellingPrice ?? rec.precio_venta);
+      if (sellingParsed.invalid || sellingParsed.value === undefined) {
+        errors.push('sellingPrice debe ser un número mayor a 0.');
+      }
+
+      const originalParsed = parseOptionalPositiveNumber(
+        rec.originalPrice ?? rec.precioAnterior ?? rec.precio_anterior
+      );
+      if (originalParsed.invalid) {
+        warnings.push('precioAnterior inválido; se omitirá.');
+      }
+
+      const genderRes = normalizeKaoruGender(asTrimmedString(rec.gender ?? rec.genero));
+      if (genderRes.warning) warnings.push(genderRes.warning);
+
+      const rawStock = asTrimmedString(rec.stock);
+      if (rawStock && Number(rawStock) !== 0) {
+        warnings.push(
+          `stock en JSON era "${rawStock}"; se importará obligatoriamente en 0 (pendiente de conteo).`
+        );
+      }
+
+      const rawImgPath = asTrimmedString(rec.image ?? rec.imagePath ?? rec.imagen);
+      const imgValidation = validateZipImagePath(rawImgPath, ['images', 'imagenes']);
+      let imageRelativePath: string | undefined;
+      let imageData: ValidatedZipImage | undefined;
+
+      if (imgValidation.status === 'invalid') {
+        warnings.push(imgValidation.reason);
+        imagesMissingOrInvalid++;
+      } else if (imgValidation.status === 'valid') {
+        imageRelativePath = imgValidation.normalizedPath;
+        const zipObj = resolveImageZipObject(imgValidation.normalizedPath);
+        if (!zipObj) {
+          warnings.push(`Fotografía no encontrada dentro del ZIP: "${imgValidation.normalizedPath}".`);
+          imagesMissingOrInvalid++;
+        } else {
+          const bytes = await zipObj.async('uint8array');
+          if (bytes.byteLength === 0) {
+            warnings.push(`Fotografía vacía en ZIP: "${imgValidation.normalizedPath}".`);
+            imagesMissingOrInvalid++;
+          } else if (bytes.byteLength > MAX_IMPORT_IMAGE_BYTES) {
+            warnings.push(
+              `Fotografía excede el límite de 5 MB (${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB): "${imgValidation.normalizedPath}".`
+            );
+            imagesMissingOrInvalid++;
+          } else {
+            imageData = {
+              relativePath: imgValidation.normalizedPath,
+              fileName: imgValidation.fileName,
+              mimeType: imgValidation.mimeType,
+              sizeBytes: bytes.byteLength,
+              bytes,
+            };
+            imagesFound++;
+          }
+        }
+      }
+
+      parsedRows.push({
+        rowNumber: i + 1,
+        sourceProductId,
+        name,
+        brand,
+        barcode,
+        sellingPrice: sellingParsed.value ?? 0,
+        originalPrice: originalParsed.value,
+        imageRelativePath,
+        imageData,
+        duration,
+        capacity,
+        perfumeType,
+        category,
+        gender: genderRes.value,
+        units: 0,
+        errors,
+        warnings,
+        duplicateStatus: 'new',
+      });
+    }
+
+    const classified = classifyImportDuplicates(parsedRows, existingInventory);
+
+    const summary = {
+      totalRows: classified.length,
+      validNew: classified.filter((r) => r.errors.length === 0 && r.duplicateStatus === 'new').length,
+      duplicateOrigin: classified.filter((r) => r.duplicateStatus === 'duplicate_origin').length,
+      duplicateInZip: classified.filter((r) => r.duplicateStatus === 'duplicate_in_zip').length,
+      duplicateBarcode: classified.filter((r) => r.duplicateStatus === 'duplicate_barcode').length,
+      similarWarning: classified.filter(
+        (r) => r.errors.length === 0 && r.duplicateStatus === 'similar_warning'
+      ).length,
+      invalidRows: classified.filter((r) => r.errors.length > 0).length,
+      imagesFound,
+      imagesMissingOrInvalid,
+    };
+
+    return {
+      rows: classified,
+      missingColumns: [],
+      packageFormat: 'json',
+      detectedSourcePath: jsonEntry.path,
+      manifestInfo,
+      summary,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // FORMAT 2: Legacy/Catalog Kaoru Excel package (*.xlsx + imagenes/)
+  // -------------------------------------------------------------------------
+  const xlsxEntries = safeEntries.filter((e) => e.lowerPath.endsWith('.xlsx'));
+  const xlsxFilesDetected = xlsxEntries.map((e) => e.path);
+
+  if (xlsxEntries.length === 0) {
+    const reason =
+      'No se encontró ni "products.json" ni ningún archivo .xlsx válido dentro del ZIP.';
+    return {
+      rows: [],
+      missingColumns: [],
+      fatalError: reason,
+      diagnostics: {
+        reason,
+        expectedFileName: `${KAORU_JSON_FILENAME} o ${KAORU_EXCEL_FILENAME}`,
         expectedSheetName: KAORU_SHEET_NAME,
         filesFound,
         xlsxFilesDetected,
@@ -589,44 +906,7 @@ export async function parseKaoruCatalogZip(
     };
   }
 
-  // Case-insensitive lookup map for safe files inside the ZIP
-  const zipFileByLowerPath = new Map<string, JSZip.JSZipObject>();
-  for (const entry of safeEntries) {
-    zipFileByLowerPath.set(entry.lowerPath, entry.obj);
-  }
-
-  // Detect optional single top-level container folder in case Excel is at root but images are inside a folder
-  const topLevelFolders = new Set<string>();
-  for (const entry of safeEntries) {
-    const slashIdx = entry.path.indexOf('/');
-    if (slashIdx > 0) {
-      topLevelFolders.add(entry.path.slice(0, slashIdx + 1));
-    }
-  }
-  const singleContainerPrefix =
-    !excelBaseDir && topLevelFolders.size === 1
-      ? Array.from(topLevelFolders)[0]
-      : '';
-
-  const resolveImageZipObject = (normalizedImagePath: string): JSZip.JSZipObject | undefined => {
-    const lowerRel = normalizedImagePath.toLowerCase();
-    // 1. Relative to the Excel's container folder (e.g. "export-folder/imagenes/foto.webp")
-    if (excelBaseDir) {
-      const inExcelDir = zipFileByLowerPath.get(`${excelBaseDir.toLowerCase()}${lowerRel}`);
-      if (inExcelDir) return inExcelDir;
-    }
-    // 2. Direct at ZIP root (e.g. "imagenes/foto.webp")
-    const atRoot = zipFileByLowerPath.get(lowerRel);
-    if (atRoot) return atRoot;
-    // 3. Inside a single top-level container folder if Excel was at root
-    if (singleContainerPrefix) {
-      const inContainer = zipFileByLowerPath.get(
-        `${singleContainerPrefix.toLowerCase()}${lowerRel}`
-      );
-      if (inContainer) return inContainer;
-    }
-    return undefined;
-  };
+  const resolveImageZipObject = buildImageResolver(excelBaseDir);
 
   const parsedRows: ParsedKaoruRow[] = [];
   let imagesFound = 0;
@@ -751,7 +1031,9 @@ export async function parseKaoruCatalogZip(
   return {
     rows: classified,
     missingColumns: [],
+    packageFormat: 'excel',
     detectedExcelPath: excelEntry.path,
+    detectedSourcePath: excelEntry.path,
     summary,
   };
 }

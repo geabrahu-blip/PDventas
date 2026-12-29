@@ -192,4 +192,66 @@ describe('ZipImportModal — apertura desde Inventario, vista previa, cierre y E
     expect(screen.getByText(/Archivos XLSX detectados:/i)).toBeTruthy();
     expect(screen.getByText(/export\/mi_archivo\.xlsx: OtraHoja/i)).toBeTruthy();
   });
+
+  it('5. Permite seleccionar un ZIP JSON (products.json + manifest.json + images/) y muestra la vista previa', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'manifest.json',
+      JSON.stringify({
+        format: 'kaoru-vorazlive-selective',
+        formatVersion: '1.0',
+        productCount: 1,
+        imageCount: 1,
+      })
+    );
+    zip.file(
+      'products.json',
+      JSON.stringify([
+        {
+          sourceSystem: 'kaoru',
+          sourceProductId: 'IIX9KfMZyOghpF1ahgqt',
+          name: 'ASAD POLAR',
+          brand: 'Lattafa',
+          category: 'Árabe',
+          perfumeType: 'Eau De Parfum',
+          capacity: '100ml',
+          gender: 'Varón',
+          duration: '7-9 horas',
+          barcode: '6298043161992',
+          sellingPrice: 519,
+          precioAnterior: 586.47,
+          image: 'images/IIX9KfMZyOghpF1ahgqt.webp',
+          stock: 0,
+        },
+      ])
+    );
+    zip.file('images/IIX9KfMZyOghpF1ahgqt.webp', new Uint8Array([82, 73, 70, 70, 1, 2, 3, 4]));
+    const uint8 = await zip.generateAsync({ type: 'uint8array' });
+    const jsonZipFile = new File([uint8], 'kaoru-seleccion-vorazlive-20261229-1009.zip', {
+      type: 'application/zip',
+    });
+    if (typeof jsonZipFile.arrayBuffer !== 'function') {
+      Object.defineProperty(jsonZipFile, 'arrayBuffer', {
+        value: async () => uint8.buffer.slice(uint8.byteOffset, uint8.byteOffset + uint8.byteLength),
+      });
+    }
+
+    render(
+      <ZipImportModal
+        existingInventory={[]}
+        callerUid="admin-1"
+        onClose={vi.fn()}
+        onImported={vi.fn()}
+      />
+    );
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [jsonZipFile] } });
+
+    expect(await screen.findByText('ASAD POLAR')).toBeTruthy();
+    expect(screen.getByText(/Formato JSON detectado/i)).toBeTruthy();
+    expect(screen.getByText(/kaoru-vorazlive-selective/i)).toBeTruthy();
+    expect(screen.getByText(/Bs\. 519\.00/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Confirmar importación \(1\)/i })).toBeTruthy();
+  });
 });

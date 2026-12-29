@@ -329,10 +329,12 @@ export const ZipImportModal: React.FC<ZipImportModalProps> = ({
                     {fileName ? `Archivo seleccionado: ${fileName}` : 'Selecciona el archivo ZIP generado por Kaoru'}
                   </p>
                   <p className="text-xs text-gray-500">
-                    Debe contener un archivo <code className="font-mono">.xlsx</code> válido con la hoja{' '}
-                    <code className="font-mono">Catalogo_Perfumes</code> (p. ej.{' '}
-                    <code className="font-mono">catalogo.xlsx</code>) y la carpeta{' '}
-                    <code className="font-mono">imagenes/</code>.
+                    Acepta formato JSON (<code className="font-mono">products.json</code> +{' '}
+                    <code className="font-mono">manifest.json</code> +{' '}
+                    <code className="font-mono">images/</code>) o Excel (
+                    <code className="font-mono">.xlsx</code> hoja{' '}
+                    <code className="font-mono">Catalogo_Perfumes</code> +{' '}
+                    <code className="font-mono">imagenes/</code>).
                   </p>
                 </div>
               </div>
@@ -371,16 +373,14 @@ export const ZipImportModal: React.FC<ZipImportModalProps> = ({
                       {parsed.diagnostics.reason}
                     </p>
                     <p>
-                      <span className="font-semibold text-gray-900">Esperado:</span> archivo{' '}
-                      <code className="font-mono bg-gray-100 px-1 rounded">.xlsx</code> (referencia:{' '}
-                      <code className="font-mono bg-gray-100 px-1 rounded">
-                        {parsed.diagnostics.expectedFileName}
-                      </code>
-                      ) con la hoja{' '}
+                      <span className="font-semibold text-gray-900">Esperado:</span>{' '}
+                      <code className="font-mono bg-gray-100 px-1 rounded">products.json</code> (+{' '}
+                      <code className="font-mono bg-gray-100 px-1 rounded">images/</code>) o archivo{' '}
+                      <code className="font-mono bg-gray-100 px-1 rounded">.xlsx</code> (hoja{' '}
                       <code className="font-mono bg-gray-100 px-1 rounded">
                         {parsed.diagnostics.expectedSheetName}
                       </code>
-                      .
+                      ).
                     </p>
                     <p>
                       <span className="font-semibold text-gray-900">Archivos XLSX detectados:</span>{' '}
@@ -434,6 +434,21 @@ export const ZipImportModal: React.FC<ZipImportModalProps> = ({
           {/* Step 2: Preview & Validation Summary */}
           {parsed && !parsed.fatalError && !batchResult && (
             <>
+              {parsed.packageFormat === 'json' && (
+                <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="font-semibold">
+                    Formato JSON detectado ({parsed.detectedSourcePath || 'products.json'})
+                  </span>
+                  {parsed.manifestInfo?.format && (
+                    <span className="text-sky-700">
+                      Manifest: <code className="font-mono">{parsed.manifestInfo.format}</code>
+                      {parsed.manifestInfo.formatVersion
+                        ? ` v${parsed.manifestInfo.formatVersion}`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-center">
                 <div className="rounded-xl border border-gray-200 bg-white p-2.5">
                   <p className="text-[11px] text-gray-500 font-medium">Total</p>
