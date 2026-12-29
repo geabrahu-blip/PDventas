@@ -188,4 +188,156 @@ describe('zipImport — lectura ZIP/Excel, validación de rutas y detección de 
     expect(parsed.summary.similarWarning).toBe(1);
     expect(parsed.summary.validNew).toBe(1);
   });
+
+  it('detecta Excel y carpeta imagenes/ dentro de una carpeta contenedora y con mayúsculas/minúsculas', async () => {
+    const fakeWebp = new Uint8Array([82, 73, 70, 70, 9, 8, 7, 6]);
+    const aoa: unknown[][] = [
+      [...EXPECTED_KAORU_COLUMNS],
+      [
+        'kaoru-folder-1',
+        'Yara Tous',
+        'Lattafa',
+        '',
+        295,
+        '',
+        'imagenes/yara.webp',
+        '8 horas',
+        '100',
+        'Eau de Parfum',
+        'Tropical',
+        'Mujer',
+        0,
+      ],
+    ];
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    XLSX.utils.book_append_sheet(wb, ws, KAORU_SHEET_NAME);
+    const xlsxBytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+
+    const zip = new JSZip();
+    zip.file('kaoru-seleccion-vorazlive-20261229-1009/CATALOGO.XLSX', xlsxBytes);
+    zip.file('kaoru-seleccion-vorazlive-20261229-1009/imagenes/yara.webp', fakeWebp);
+    zip.file('__MACOSX/._CATALOGO.XLSX', new Uint8Array([1, 2]));
+    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+
+    const parsed = await parseKaoruCatalogZip(zipBytes, []);
+    expect(parsed.fatalError).toBeUndefined();
+    expect(parsed.detectedExcelPath).toBe('kaoru-seleccion-vorazlive-20261229-1009/CATALOGO.XLSX');
+    expect(parsed.rows).toHaveLength(1);
+    expect(parsed.rows[0].name).toBe('Yara Tous');
+    expect(parsed.rows[0].imageData?.fileName).toBe('yara.webp');
+    expect(parsed.summary.imagesFound).toBe(1);
+  });
+
+  it('acepta nombre alternativo de archivo XLSX cuando es el único Excel válido con hoja Catalogo_Perfumes', async () => {
+    const fakeJpg = new Uint8Array([255, 216, 255, 224, 1, 2]);
+    const aoa: unknown[][] = [
+      [...EXPECTED_KAORU_COLUMNS],
+      [
+        'kaoru-alt-1',
+        'Asad Zanzibar',
+        'Lattafa',
+        '6291108732222',
+        310,
+        340,
+        'imagenes/asad.jpg',
+        '9 horas',
+        '100',
+        'Eau de Parfum',
+        'Fresco',
+        'Varón',
+        0,
+      ],
+    ];
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    XLSX.utils.book_append_sheet(wb, ws, KAORU_SHEET_NAME);
+    const xlsxBytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+
+    const zip = new JSZip();
+    zip.file('kaoru-seleccion-vorazlive-20261229-1009.xlsx', xlsxBytes);
+    zip.file('imagenes/asad.jpg', fakeJpg);
+    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+
+    const parsed = await parseKaoruCatalogZip(zipBytes, []);
+    expect(parsed.fatalError).toBeUndefined();
+    expect(parsed.detectedExcelPath).toBe('kaoru-seleccion-vorazlive-20261229-1009.xlsx');
+    expect(parsed.rows).toHaveLength(1);
+    expect(parsed.rows[0].imageData?.mimeType).toBe('image/jpeg');
+  });
+
+  it('rechaza con error claro y diagnóstico si hay múltiples Excel válidos con hoja Catalogo_Perfumes', async () => {
+    const aoa: unknown[][] = [
+      [...EXPECTED_KAORU_COLUMNS],
+      ['id-1', 'Perfume 1', 'Marca', '', 200, '', '', '', '', '', '', '', 0],
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), KAORU_SHEET_NAME);
+    const xlsxBytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+
+    const zip = new JSZip();
+    zip.file('catalogo.xlsx', xlsxBytes);
+    zip.file('subcarpeta/otro_catalogo.xlsx', xlsxBytes);
+    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+
+    const parsed = await parseKaoruCatalogZip(zipBytes, []);
+    expect(parsed.fatalError).toMatch(/2 archivos Excel/i);
+    expect(parsed.diagnostics?.xlsxFilesDetected).toEqual([
+      'catalogo.xlsx',
+      'subcarpeta/otro_catalogo.xlsx',
+    ]);
+    expect(parsed.diagnostics?.expectedSheetName).toBe(KAORU_SHEET_NAME);
+  });
+
+  it('rechaza hoja incorrecta devolviendo archivos encontrados, XLSX detectados y hojas disponibles', async () => {
+    const zipBytes = await buildTestZip(
+      [{ id_origen: 'k-1', nombre: 'A', precio_venta: 100, stock: 0 }],
+      {},
+      'Hoja_Equivocada'
+    );
+
+    const parsed = await parseKaoruCatalogZip(zipBytes, []);
+    expect(parsed.fatalError).toMatch(/Catalogo_Perfumes/);
+    expect(parsed.diagnostics).toMatchObject({
+      expectedSheetName: KAORU_SHEET_NAME,
+      xlsxFilesDetected: ['catalogo.xlsx'],
+      sheetsByFile: { 'catalogo.xlsx': ['Hoja_Equivocada'] },
+      filesFound: ['catalogo.xlsx'],
+    });
+  });
+
+  it('mantiene bloqueo contra rutas inseguras (Zip Slip) incluso con carpeta contenedora', async () => {
+    const aoa: unknown[][] = [
+      [...EXPECTED_KAORU_COLUMNS],
+      [
+        'k-unsafe-1',
+        'Perfume Ruta Insegura',
+        'Marca',
+        '',
+        250,
+        '',
+        'imagenes/../../secret.jpg',
+        '',
+        '100',
+        'EDP',
+        'Amaderado',
+        'Unisex',
+        0,
+      ],
+    ];
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), KAORU_SHEET_NAME);
+    const xlsxBytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+
+    const zip = new JSZip();
+    zip.file('export/catalogo.xlsx', xlsxBytes);
+    zip.file('secret.jpg', new Uint8Array([1, 2, 3]));
+    const zipBytes = await zip.generateAsync({ type: 'uint8array' });
+
+    const parsed = await parseKaoruCatalogZip(zipBytes, []);
+    expect(parsed.fatalError).toBeUndefined();
+    expect(parsed.rows[0].imageData).toBeUndefined();
+    expect(parsed.rows[0].warnings.some((w) => /insegura/i.test(w))).toBe(true);
+    expect(parsed.summary.imagesMissingOrInvalid).toBe(1);
+  });
 });

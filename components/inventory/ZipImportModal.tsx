@@ -329,8 +329,9 @@ export const ZipImportModal: React.FC<ZipImportModalProps> = ({
                     {fileName ? `Archivo seleccionado: ${fileName}` : 'Selecciona el archivo ZIP generado por Kaoru'}
                   </p>
                   <p className="text-xs text-gray-500">
-                    Debe contener <code className="font-mono">catalogo.xlsx</code> (hoja{' '}
-                    <code className="font-mono">Catalogo_Perfumes</code>) y la carpeta{' '}
+                    Debe contener un archivo <code className="font-mono">.xlsx</code> válido con la hoja{' '}
+                    <code className="font-mono">Catalogo_Perfumes</code> (p. ej.{' '}
+                    <code className="font-mono">catalogo.xlsx</code>) y la carpeta{' '}
                     <code className="font-mono">imagenes/</code>.
                   </p>
                 </div>
@@ -358,9 +359,68 @@ export const ZipImportModal: React.FC<ZipImportModalProps> = ({
           {parsed?.fatalError && (
             <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 flex items-start gap-2.5">
               <XCircle className="w-5 h-5 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-bold">No se pudo procesar el archivo ZIP</p>
-                <p className="mt-0.5">{parsed.fatalError}</p>
+              <div className="flex-1 space-y-2">
+                <div>
+                  <p className="font-bold">No se pudo procesar el archivo ZIP</p>
+                  <p className="mt-0.5">{parsed.fatalError}</p>
+                </div>
+                {parsed.diagnostics && (
+                  <div className="rounded-lg border border-red-200/80 bg-white/80 p-3 text-xs text-gray-700 space-y-1.5">
+                    <p>
+                      <span className="font-semibold text-gray-900">Motivo:</span>{' '}
+                      {parsed.diagnostics.reason}
+                    </p>
+                    <p>
+                      <span className="font-semibold text-gray-900">Esperado:</span> archivo{' '}
+                      <code className="font-mono bg-gray-100 px-1 rounded">.xlsx</code> (referencia:{' '}
+                      <code className="font-mono bg-gray-100 px-1 rounded">
+                        {parsed.diagnostics.expectedFileName}
+                      </code>
+                      ) con la hoja{' '}
+                      <code className="font-mono bg-gray-100 px-1 rounded">
+                        {parsed.diagnostics.expectedSheetName}
+                      </code>
+                      .
+                    </p>
+                    <p>
+                      <span className="font-semibold text-gray-900">Archivos XLSX detectados:</span>{' '}
+                      {parsed.diagnostics.xlsxFilesDetected.length > 0 ? (
+                        <span className="font-mono">
+                          {parsed.diagnostics.xlsxFilesDetected.join(', ')}
+                        </span>
+                      ) : (
+                        'Ninguno'
+                      )}
+                    </p>
+                    {Object.keys(parsed.diagnostics.sheetsByFile).length > 0 && (
+                      <div>
+                        <span className="font-semibold text-gray-900">Hojas disponibles:</span>
+                        <ul className="list-disc list-inside mt-0.5 font-mono text-[11px] text-gray-600">
+                          {Object.entries(parsed.diagnostics.sheetsByFile).map(([file, sheets]) => (
+                            <li key={file}>
+                              {file}: {sheets.length > 0 ? sheets.join(', ') : '(sin hojas legibles)'}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <div>
+                      <span className="font-semibold text-gray-900">
+                        Archivos encontrados en el ZIP ({parsed.diagnostics.filesFound.length}):
+                      </span>{' '}
+                      {parsed.diagnostics.filesFound.length > 0 ? (
+                        <span className="font-mono text-[11px] text-gray-600 break-all">
+                          {parsed.diagnostics.filesFound.slice(0, 15).join(', ')}
+                          {parsed.diagnostics.filesFound.length > 15
+                            ? ` … (+${parsed.diagnostics.filesFound.length - 15} más)`
+                            : ''}
+                        </span>
+                      ) : (
+                        'Ninguno'
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

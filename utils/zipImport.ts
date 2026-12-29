@@ -72,10 +72,21 @@ export interface ParsedKaoruRow {
   matchedInventoryName?: string;
 }
 
+export interface ZipImportDiagnostics {
+  reason: string;
+  expectedFileName: string;
+  expectedSheetName: string;
+  filesFound: string[];
+  xlsxFilesDetected: string[];
+  sheetsByFile: Record<string, string[]>;
+}
+
 export interface ParsedKaoruZipResult {
   rows: ParsedKaoruRow[];
   missingColumns: string[];
   fatalError?: string;
+  detectedExcelPath?: string;
+  diagnostics?: ZipImportDiagnostics;
   summary: {
     totalRows: number;
     validNew: number;
@@ -354,6 +365,34 @@ export function buildImportedProductPayloads(
   };
 }
 
+function normalizeZipEntryPath(rawName: string): string {
+  return rawName.replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+function isIgnoredZipMetadataPath(normalizedPath: string): boolean {
+  const lower = normalizedPath.toLowerCase();
+  const baseName = normalizedPath.split('/').pop() || '';
+  return (
+    lower.startsWith('__macosx/') ||
+    lower.includes('/__macosx/') ||
+    baseName === '.ds_store' ||
+    baseName.startsWith('._') ||
+    baseName.startsWith('~$')
+  );
+}
+
+function isSafeZipEntryPath(normalizedPath: string): boolean {
+  if (!normalizedPath || normalizedPath.includes('\0')) return false;
+  if (normalizedPath.startsWith('/') || /^[a-zA-Z]:/.test(normalizedPath)) return false;
+  const segments = normalizedPath.split('/');
+  return !segments.some((seg) => seg === '' || seg === '.' || seg === '..');
+}
+
+function getParentDirPrefix(normalizedPath: string): string {
+  const idx = normalizedPath.lastIndexOf('/');
+  return idx >= 0 ? normalizedPath.slice(0, idx + 1) : '';
+}
+
 export async function parseKaoruCatalogZip(
   zipInput: File | ArrayBuffer | Uint8Array,
   existingInventory: Pick<
@@ -381,45 +420,121 @@ export async function parseKaoruCatalogZip(
       rows: [],
       missingColumns: [],
       fatalError: 'El archivo seleccionado no es un ZIP válido o está dañado.',
+      diagnostics: {
+        reason: 'No se pudo descomprimir el archivo ZIP.',
+        expectedFileName: KAORU_EXCEL_FILENAME,
+        expectedSheetName: KAORU_SHEET_NAME,
+        filesFound: [],
+        xlsxFilesDetected: [],
+        sheetsByFile: {},
+      },
       summary: emptySummary,
     };
   }
 
-  // Locate catalogo.xlsx at ZIP root (case-insensitive)
-  const excelEntry = Object.values(zip.files).find(
-    (f) => !f.dir && f.name.replace(/^\.\//, '').toLowerCase() === KAORU_EXCEL_FILENAME
-  );
-  if (!excelEntry) {
+  // Collect all non-directory, non-metadata entries in the ZIP
+  const allEntries: { path: string; lowerPath: string; obj: JSZip.JSZipObject }[] = [];
+  for (const f of Object.values(zip.files)) {
+    if (f.dir) continue;
+    const normPath = normalizeZipEntryPath(f.name);
+    if (!normPath || isIgnoredZipMetadataPath(normPath)) continue;
+    allEntries.push({ path: normPath, lowerPath: normPath.toLowerCase(), obj: f });
+  }
+
+  const filesFound = allEntries.map((e) => e.path);
+  const safeEntries = allEntries.filter((e) => isSafeZipEntryPath(e.path));
+  const xlsxEntries = safeEntries.filter((e) => e.lowerPath.endsWith('.xlsx'));
+  const xlsxFilesDetected = xlsxEntries.map((e) => e.path);
+
+  if (xlsxEntries.length === 0) {
+    const reason =
+      'No se encontró ningún archivo .xlsx dentro del ZIP (ni en la raíz ni en subcarpetas).';
     return {
       rows: [],
       missingColumns: [],
-      fatalError: `No se encontró el archivo "${KAORU_EXCEL_FILENAME}" en la raíz del ZIP.`,
+      fatalError: reason,
+      diagnostics: {
+        reason,
+        expectedFileName: KAORU_EXCEL_FILENAME,
+        expectedSheetName: KAORU_SHEET_NAME,
+        filesFound,
+        xlsxFilesDetected,
+        sheetsByFile: {},
+      },
       summary: emptySummary,
     };
   }
 
-  let workbook: XLSX.WorkBook;
-  try {
-    const excelBuffer = await excelEntry.async('arraybuffer');
-    workbook = XLSX.read(excelBuffer, { type: 'array' });
-  } catch {
+  // Inspect all .xlsx candidates to find those with the required Catalogo_Perfumes sheet
+  const sheetsByFile: Record<string, string[]> = {};
+  const validCandidates: {
+    entry: (typeof xlsxEntries)[number];
+    workbook: XLSX.WorkBook;
+    sheet: XLSX.WorkSheet;
+  }[] = [];
+  const unreadableFiles: string[] = [];
+
+  for (const candidate of xlsxEntries) {
+    try {
+      const excelBuffer = await candidate.obj.async('arraybuffer');
+      const wb = XLSX.read(excelBuffer, { type: 'array' });
+      const sheetNames = wb.SheetNames || [];
+      sheetsByFile[candidate.path] = sheetNames;
+
+      const targetSheet = wb.Sheets[KAORU_SHEET_NAME];
+      if (targetSheet) {
+        validCandidates.push({ entry: candidate, workbook: wb, sheet: targetSheet });
+      }
+    } catch {
+      sheetsByFile[candidate.path] = [];
+      unreadableFiles.push(candidate.path);
+    }
+  }
+
+  if (validCandidates.length === 0) {
+    const reason =
+      unreadableFiles.length === xlsxEntries.length
+        ? `No se pudo leer ningún archivo Excel válido (${unreadableFiles.join(', ')}).`
+        : `Ninguno de los archivos Excel encontrados contiene la hoja requerida "${KAORU_SHEET_NAME}".`;
     return {
       rows: [],
       missingColumns: [],
-      fatalError: `No se pudo leer "${KAORU_EXCEL_FILENAME}". Verifica que sea un archivo Excel válido.`,
+      fatalError: reason,
+      diagnostics: {
+        reason,
+        expectedFileName: KAORU_EXCEL_FILENAME,
+        expectedSheetName: KAORU_SHEET_NAME,
+        filesFound,
+        xlsxFilesDetected,
+        sheetsByFile,
+      },
       summary: emptySummary,
     };
   }
 
-  const sheet = workbook.Sheets[KAORU_SHEET_NAME];
-  if (!sheet) {
+  if (validCandidates.length > 1) {
+    const candidatePaths = validCandidates.map((c) => c.entry.path);
+    const reason = `Se encontraron ${validCandidates.length} archivos Excel con la hoja "${KAORU_SHEET_NAME}" (${candidatePaths.join(', ')}). No se puede elegir uno automáticamente; deja un solo archivo Excel válido en el ZIP.`;
     return {
       rows: [],
       missingColumns: [],
-      fatalError: `El Excel no contiene la hoja requerida "${KAORU_SHEET_NAME}".`,
+      fatalError: reason,
+      diagnostics: {
+        reason,
+        expectedFileName: KAORU_EXCEL_FILENAME,
+        expectedSheetName: KAORU_SHEET_NAME,
+        filesFound,
+        xlsxFilesDetected,
+        sheetsByFile,
+      },
       summary: emptySummary,
     };
   }
+
+  const chosen = validCandidates[0];
+  const excelEntry = chosen.entry;
+  const sheet = chosen.sheet;
+  const excelBaseDir = getParentDirPrefix(excelEntry.path);
 
   const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
@@ -428,10 +543,20 @@ export async function parseKaoruCatalogZip(
   });
 
   if (rawRows.length === 0) {
+    const reason = `La hoja "${KAORU_SHEET_NAME}" en "${excelEntry.path}" está vacía.`;
     return {
       rows: [],
       missingColumns: [...EXPECTED_KAORU_COLUMNS],
-      fatalError: `La hoja "${KAORU_SHEET_NAME}" está vacía.`,
+      fatalError: reason,
+      detectedExcelPath: excelEntry.path,
+      diagnostics: {
+        reason,
+        expectedFileName: KAORU_EXCEL_FILENAME,
+        expectedSheetName: KAORU_SHEET_NAME,
+        filesFound,
+        xlsxFilesDetected,
+        sheetsByFile,
+      },
       summary: emptySummary,
     };
   }
@@ -446,21 +571,62 @@ export async function parseKaoruCatalogZip(
 
   const missingColumns = EXPECTED_KAORU_COLUMNS.filter((col) => !colIndex.has(col));
   if (missingColumns.length > 0) {
+    const reason = `Faltan columnas requeridas en "${KAORU_SHEET_NAME}" (${excelEntry.path}): ${missingColumns.join(', ')}.`;
     return {
       rows: [],
       missingColumns,
-      fatalError: `Faltan columnas requeridas en "${KAORU_SHEET_NAME}": ${missingColumns.join(', ')}.`,
+      fatalError: reason,
+      detectedExcelPath: excelEntry.path,
+      diagnostics: {
+        reason,
+        expectedFileName: KAORU_EXCEL_FILENAME,
+        expectedSheetName: KAORU_SHEET_NAME,
+        filesFound,
+        xlsxFilesDetected,
+        sheetsByFile,
+      },
       summary: emptySummary,
     };
   }
 
-  // Case-insensitive lookup map for files inside imagenes/
+  // Case-insensitive lookup map for safe files inside the ZIP
   const zipFileByLowerPath = new Map<string, JSZip.JSZipObject>();
-  for (const f of Object.values(zip.files)) {
-    if (!f.dir) {
-      zipFileByLowerPath.set(f.name.replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase(), f);
+  for (const entry of safeEntries) {
+    zipFileByLowerPath.set(entry.lowerPath, entry.obj);
+  }
+
+  // Detect optional single top-level container folder in case Excel is at root but images are inside a folder
+  const topLevelFolders = new Set<string>();
+  for (const entry of safeEntries) {
+    const slashIdx = entry.path.indexOf('/');
+    if (slashIdx > 0) {
+      topLevelFolders.add(entry.path.slice(0, slashIdx + 1));
     }
   }
+  const singleContainerPrefix =
+    !excelBaseDir && topLevelFolders.size === 1
+      ? Array.from(topLevelFolders)[0]
+      : '';
+
+  const resolveImageZipObject = (normalizedImagePath: string): JSZip.JSZipObject | undefined => {
+    const lowerRel = normalizedImagePath.toLowerCase();
+    // 1. Relative to the Excel's container folder (e.g. "export-folder/imagenes/foto.webp")
+    if (excelBaseDir) {
+      const inExcelDir = zipFileByLowerPath.get(`${excelBaseDir.toLowerCase()}${lowerRel}`);
+      if (inExcelDir) return inExcelDir;
+    }
+    // 2. Direct at ZIP root (e.g. "imagenes/foto.webp")
+    const atRoot = zipFileByLowerPath.get(lowerRel);
+    if (atRoot) return atRoot;
+    // 3. Inside a single top-level container folder if Excel was at root
+    if (singleContainerPrefix) {
+      const inContainer = zipFileByLowerPath.get(
+        `${singleContainerPrefix.toLowerCase()}${lowerRel}`
+      );
+      if (inContainer) return inContainer;
+    }
+    return undefined;
+  };
 
   const parsedRows: ParsedKaoruRow[] = [];
   let imagesFound = 0;
@@ -519,7 +685,7 @@ export async function parseKaoruCatalogZip(
       imagesMissingOrInvalid++;
     } else if (imgValidation.status === 'valid') {
       imageRelativePath = imgValidation.normalizedPath;
-      const zipObj = zipFileByLowerPath.get(imgValidation.normalizedPath.toLowerCase());
+      const zipObj = resolveImageZipObject(imgValidation.normalizedPath);
       if (!zipObj) {
         warnings.push(`Fotografía no encontrada dentro del ZIP: "${imgValidation.normalizedPath}".`);
         imagesMissingOrInvalid++;
@@ -585,6 +751,7 @@ export async function parseKaoruCatalogZip(
   return {
     rows: classified,
     missingColumns: [],
+    detectedExcelPath: excelEntry.path,
     summary,
   };
 }

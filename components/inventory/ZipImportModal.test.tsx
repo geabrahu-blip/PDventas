@@ -161,4 +161,35 @@ describe('ZipImportModal — apertura desde Inventario, vista previa, cierre y E
 
     consoleSpy.mockRestore();
   });
+
+  it('4. Muestra diagnóstico detallado (archivos, XLSX detectados y hojas) cuando el ZIP no contiene Catalogo_Perfumes', async () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['col1'], ['val1']]), 'OtraHoja');
+    const xlsxBytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+    const zip = new JSZip();
+    zip.file('export/mi_archivo.xlsx', xlsxBytes);
+    const uint8 = await zip.generateAsync({ type: 'uint8array' });
+    const badFile = new File([uint8], 'bad.zip', { type: 'application/zip' });
+    if (typeof badFile.arrayBuffer !== 'function') {
+      Object.defineProperty(badFile, 'arrayBuffer', {
+        value: async () => uint8.buffer.slice(uint8.byteOffset, uint8.byteOffset + uint8.byteLength),
+      });
+    }
+
+    render(
+      <ZipImportModal
+        existingInventory={[]}
+        callerUid="admin-1"
+        onClose={vi.fn()}
+        onImported={vi.fn()}
+      />
+    );
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [badFile] } });
+
+    expect(await screen.findByText(/No se pudo procesar el archivo ZIP/i)).toBeTruthy();
+    expect(screen.getByText(/Archivos XLSX detectados:/i)).toBeTruthy();
+    expect(screen.getByText(/export\/mi_archivo\.xlsx: OtraHoja/i)).toBeTruthy();
+  });
 });
